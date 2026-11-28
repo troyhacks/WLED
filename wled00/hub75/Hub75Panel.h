@@ -19,6 +19,8 @@
 #include <cstddef>   // size_t
 #include <cstdint>
 
+#include "Hub75Bus.h"   // Hub75Geometry: the wire format, and the frame's size
+
 namespace hub75 {
 
 /// Which peripheral clocks the panel out.
@@ -55,9 +57,9 @@ const char* lastError();
 /// Whether the backend can carry a frame of `frameBytes`, on this chip at all.
 bool backendAvailable(Backend backend, size_t frameBytes);
 
-/// Bring the panel up for a layout of `width` by `height`; false when it does not run, the reason in lastError().
-bool init(Hub75Handle& handle, Backend backend, const Pins& pins, uint16_t width, uint16_t height,
-          uint8_t scanRate, uint8_t bitDepth);
+/// Bring the panel up for the geometry the encoder writes; false when it does not run, the reason in lastError().
+/// The geometry carries the address timing, so the frame buffer is exactly the size the encoder fills.
+bool init(Hub75Handle& handle, Backend backend, const Pins& pins, const Hub75Geometry& geo);
 
 /// Arm the endless scan of the frame buffer.
 bool start(Hub75Handle& handle);

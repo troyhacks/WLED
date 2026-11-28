@@ -216,7 +216,7 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
       busConfigs[s]->hubDepth = request->hasArg(hd) ? request->arg(hd).toInt() : 0;
       busConfigs[s]->hubPeriph= request->hasArg(he) ? request->arg(he).toInt() : 2;
       // The checkbox is only sent when it is ticked, so a page without it
-      // means the old timing: the address lags the data.
+      // means the address lags the data, which is the default.
       busConfigs[s]->hubLead  = request->hasArg(hf) ? 1 : 0;
       busesChanged = true;
     }

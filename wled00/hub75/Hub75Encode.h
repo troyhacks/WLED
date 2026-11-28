@@ -46,7 +46,15 @@ namespace hub75 {
 ///
 /// The lit window follows the data in the latch: row 0's words light the last row of the plane before, so they take that plane's window, and plane 0's take the top plane's, where the buffer wraps.
 ///
-/// A leading address (Hub75Bus.h, `addressLeadsData`) is the other convention: row r's words name row r itself and the latch names it too, which is what a panel whose shift register belongs to the row needs. The lit window is then this plane's own, since the latch holds the plane's row. The word the address changes on stays dark: the row the panel shows changes there, and it must not change while the panel is lit.
+/// ## A leading address, and the window that has to follow the latch
+///
+/// A leading address (Hub75Bus.h, `addressLeadsData`) is the other convention: the row's words name the row itself, which is what a panel whose shift register belongs to the row needs, since the data has to arrive in the row it belongs to.
+///
+/// The lit window then cannot come before the latch, or the panel would show the row as it was a scan ago: the window follows the latch, in words of its own, and the group grows by the widest window. The tail is as long as the top plane's window at full brightness, so the frame's size does not move with the brightness slider.
+///
+/// ## The frame ends dark
+///
+/// The bus is idle between scans, and an idle bus carries no address and no colour. A panel that is still enabled while the bus idles lights whichever row the address names, which for an idle bus is row 0: a ghost at the top and in the middle of the picture. So the frame ends with a group that clocks black into row 0 and latches it, and the ghost, if the hardware shows one, shows black.
 ///
 /// ## Brightness is time
 ///
@@ -79,6 +87,13 @@ inline size_t hub75EncodeFrame(const uint8_t* rgb, uint8_t* out, const Hub75Geom
     };
     const size_t holdWords = kHold ? geo.holdWords() : 0;
     const size_t passWords = geo.rowWords() + holdWords;
+    const bool leading = geo.addressLeadsData;
+    // The classic order lights the row after its latch, so the group carries the
+    // window as words of its own.  The tail is as long as the widest window, the
+    // top plane at full brightness, plus one dark word: the row must still be
+    // dark when the address moves on, or the panel shows the row change.  The
+    // tail's length does not follow the brightness slider.
+    const size_t tailWords = leading ? passWords : 0;
     // Lit words in plane p's window: one division per plane, and one more for row 0's group, which lights the plane before. The numerator is 64-bit: 32 bits overflow above ~131,000 row words at 8 bits.
     const uint32_t span = 255u << (geo.bitDepth - 1);
     auto windowWords = [&](uint8_t p) {
@@ -92,7 +107,7 @@ inline size_t hub75EncodeFrame(const uint8_t* rgb, uint8_t* out, const Hub75Geom
         const uint32_t planeWindow = windowWords(plane);
         for (uint16_t r = 0; r < rows; r++) {
             // The row in the LATCH while these words clock in.  When the address leads the data it is the row being encoded; when it lags, it is the previous one, and for row 0 the last row of the previous plane or frame.
-            const uint16_t latched = geo.addressLeadsData
+            const uint16_t latched = leading
                 ? r
                 : static_cast<uint16_t>((r + rows - 1) % rows);
             // Lit words name the latched row; the latch word strobes row r and moves the address to it, in the dark.
@@ -100,15 +115,52 @@ inline size_t hub75EncodeFrame(const uint8_t* rgb, uint8_t* out, const Hub75Geom
             const uint16_t litWord = static_cast<uint16_t>(darkWord | (1u << lay.oe));
             const uint16_t latchWord = static_cast<uint16_t>(addrMask(r) | (1u << lay.lat));
             // The plane whose data the latch holds while these words clock in, the previous one for row 0: its window is the one these words light.  With a leading address the latch holds this plane's own row, so the window is this plane's.
-            const uint32_t litWords = (!geo.addressLeadsData && r == 0)
+            const uint32_t litWords = (!leading && r == 0)
                 ? windowWords(static_cast<uint8_t>((plane + geo.bitDepth - 1) % geo.bitDepth))
                 : planeWindow;
+
+            if (leading) {
+                // The classic order: the address names the row while its data clocks
+                // in, the latch strobes it, and the row is lit only afterwards, in
+                // the tail.  Lighting it before the latch would show the row as it
+                // was a scan ago, which is the ghost the leading address was meant
+                // to avoid.
+                for (uint16_t pair = 0; pair < pairs; pair++)
+                for (uint16_t x = 0; x < geo.width; x++) {
+                    // Pair p of step r is row r + p*scanRate, paired half a panel below.
+                    const uint16_t upRow = static_cast<uint16_t>(r + pair * geo.scanRate);
+                    const size_t up = (static_cast<size_t>(upRow) * geo.width + x) * 3;
+                    const size_t lo = (static_cast<size_t>(upRow + pairSpan) * geo.width + x) * 3;
+                    uint16_t word = darkWord;   // the row is not lit until it is latched
+                    if ((rgb[up + 0] >> shift) & 1) word |= static_cast<uint16_t>(1u << lay.r1);
+                    if ((rgb[up + 1] >> shift) & 1) word |= static_cast<uint16_t>(1u << lay.g1);
+                    if ((rgb[up + 2] >> shift) & 1) word |= static_cast<uint16_t>(1u << lay.b1);
+                    if ((rgb[lo + 0] >> shift) & 1) word |= static_cast<uint16_t>(1u << lay.r2);
+                    if ((rgb[lo + 1] >> shift) & 1) word |= static_cast<uint16_t>(1u << lay.g2);
+                    if ((rgb[lo + 2] >> shift) & 1) word |= static_cast<uint16_t>(1u << lay.b2);
+                    // The last word latches, as in the lagging order: a word of its own
+                    // would shift one pixel more than the panel holds.
+                    if (static_cast<size_t>(pair) * geo.width + x == geo.rowWords() - 1) word |= latchWord;
+                    // Little-endian, matching how the peripheral latches a 16-bit bus word.
+                    out[w++] = static_cast<uint8_t>(word & 0xFF);
+                    out[w++] = static_cast<uint8_t>((word >> 8) & 0xFF);
+                }
+                // The tail: the row lit, for this plane's window.  The words past it
+                // are dark, so the address can change in the next group without the
+                // panel seeing a lit row change under it.
+                for (size_t i = 0; i < tailWords; i++) {
+                    const uint16_t word = static_cast<uint16_t>(addrMask(r) | (i < litWords ? (1u << lay.oe) : 0u));
+                    // Little-endian, matching how the peripheral latches a 16-bit bus word.
+                    out[w++] = static_cast<uint8_t>(word & 0xFF);
+                    out[w++] = static_cast<uint8_t>((word >> 8) & 0xFF);
+                }
+                continue;
+            }
+
             // The hold words lead the pass: no data shifts in yet (color 0), the address names the latched row, and OE follows the window like any other word.
             if constexpr (kHold) {
                 for (size_t i = 0; i < holdWords; i++) {
-                    // The first word of the pass is the one the address changes on, so it stays dark when the address leads.
-                    const bool addressWord = (i == 0 && geo.addressLeadsData);
-                    const uint16_t word = (!addressWord && i < litWords) ? litWord : darkWord;
+                    const uint16_t word = i < litWords ? litWord : darkWord;
                     // Little-endian, matching how the peripheral latches a 16-bit bus word.
                     out[w++] = static_cast<uint8_t>(word & 0xFF);
                     out[w++] = static_cast<uint8_t>((word >> 8) & 0xFF);
@@ -116,7 +168,7 @@ inline size_t hub75EncodeFrame(const uint8_t* rgb, uint8_t* out, const Hub75Geom
             }
             for (uint16_t pair = 0; pair < pairs; pair++)
             for (uint16_t x = 0; x < geo.width; x++) {
-                // Pair p of step r is row r + p*scanRate, paired half a panel below.
+                // Pair p of step r is row r + p*the scan rate, paired half a panel below.
                 const uint16_t upRow = static_cast<uint16_t>(r + pair * geo.scanRate);
                 const size_t up = (static_cast<size_t>(upRow) * geo.width + x) * 3;
                 const size_t lo = (static_cast<size_t>(upRow + pairSpan) * geo.width + x) * 3;
@@ -129,16 +181,30 @@ inline size_t hub75EncodeFrame(const uint8_t* rgb, uint8_t* out, const Hub75Geom
                 if ((rgb[lo + 2] >> shift) & 1) word |= static_cast<uint16_t>(1u << lay.b2);
                 // The last word latches; the rest are lit inside this plane's window and dark after it. The index counts from the pass start, hold words first, so the window spans both.
                 const size_t i = holdWords + static_cast<size_t>(pair) * geo.width + x;
-                // The word the address changes on is dark when the address leads: the row the panel shows changes there, and it must not change while the panel is lit.
-                const bool addressWord = (i == 0 && geo.addressLeadsData);
-                word |= (i == passWords - 1) ? latchWord : ((!addressWord && i < litWords) ? litWord : darkWord);
+                word |= (i == passWords - 1) ? latchWord : (i < litWords ? litWord : darkWord);
                 // Little-endian, matching how the peripheral latches a 16-bit bus word.
                 out[w++] = static_cast<uint8_t>(word & 0xFF);
                 out[w++] = static_cast<uint8_t>((word >> 8) & 0xFF);
             }
         }
     }
-    // The frame ends on the last row's latch word, dark, and row 0's data words name that last row: the loop closes with every row lit once.
+    // The frame ends with a group that clocks black into row 0 and latches it.
+    // The bus is idle between scans and an idle bus names no row, so a panel that
+    // is still enabled then lights row 0: a ghost at the top of the picture and in
+    // the middle, where row 0's other half sits.  Black in row 0's latch makes
+    // that ghost black, and the next frame latches the row again before it is lit.
+    {
+        const uint16_t black = addrMask(0);
+        for (size_t i = 0; i < geo.rowWords(); i++) {
+            const uint16_t word = (i + 1 == geo.rowWords())
+                ? static_cast<uint16_t>(black | (1u << lay.lat))
+                : black;
+            // Little-endian, matching how the peripheral latches a 16-bit bus word.
+            out[w++] = static_cast<uint8_t>(word & 0xFF);
+            out[w++] = static_cast<uint8_t>((word >> 8) & 0xFF);
+        }
+    }
+    // The frame ends dark, and row 0's data words name that last row: the loop closes with every row lit once.
     return w;
 }
 

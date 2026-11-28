@@ -96,7 +96,14 @@ const char* g_lastError = nullptr;
 constexpr uint8_t kOeLane = Hub75Layout{}.oe;
 // The bus lanes the layout uses, bit 0 (R1) to bit 14 (OE); the 16-bit bus's bit 15 is a hole.
 constexpr size_t kBusLanes = 15;
-void invertOe(gpio_num_t oe, int signal) { esp_rom_gpio_connect_out_signal(oe, signal, true, false); }
+void invertOe(gpio_num_t oe, int signal) {
+    esp_rom_gpio_connect_out_signal(oe, signal, true, false);
+    // A peripheral that lets go of its lines between scans leaves the panel
+    // enabled, and the picture takes a ghost along the top and the middle.  The
+    // pull-up holds the line high while it is let go; while the peripheral
+    // drives, the pull-up does nothing.
+    gpio_pullup_en(oe);
+}
 
 struct PanelState {
     Backend backend = Backend::LcdCam;
@@ -246,27 +253,24 @@ bool backendAvailable(Backend backend, size_t frameBytes) {
 #endif
 }
 
-bool init(Hub75Handle& handle, Backend backend, const Pins& pins, uint16_t width, uint16_t height,
-          uint8_t scanRate, uint8_t bitDepth) {
+bool init(Hub75Handle& handle, Backend backend, const Pins& pins, const Hub75Geometry& geo) {
     deinit(handle);
     g_lastError = nullptr;
 
     // The port's own rule: a real panel is 1/8, 1/16 or 1/32, and buildPinOrder derives the address width from it, so a config file's 3 would ask for an address no panel has. The rest of the geometry is `valid()`'s, below.
-    if (scanRate != 8 && scanRate != 16 && scanRate != 32) {
+    if (geo.scanRate != 8 && geo.scanRate != 16 && geo.scanRate != 32) {
         g_lastError = "scan rate must be 1/8, 1/16 or 1/32";
         return false;
     }
 
-    // The size comes from the encoder, which is the one home for the wire format. Recomputing it here is how the two silently disagreed: this must be the exact buffer hub75Encode writes, or a correct encode overruns the DMA frame.
-    Hub75Geometry geo;
-    geo.width = width; geo.height = height; geo.scanRate = scanRate; geo.bitDepth = bitDepth;
-    if (bitDepth > kHub75PortMaxBitDepth || !geo.valid()) {
+    // The size comes from the encoder, which is the one home for the wire format, and the geometry the caller hands over is the one the encoder is given: the same numbers, so the buffer is exactly what hub75Encode writes.
+    if (geo.bitDepth > kHub75PortMaxBitDepth || !geo.valid()) {
         g_lastError = "the panel size, scan rate or bit depth is outside what the port encodes";
         return false;
     }
 
     gpio_num_t busPins[kBusLanes] = {};
-    if (!buildPinOrder(pins, scanRate, busPins)) {
+    if (!buildPinOrder(pins, geo.scanRate, busPins)) {
         g_lastError = "a HUB75 line is unset: every color, address and control pin is required";
         return false;
     }
@@ -468,7 +472,7 @@ const char* backendLabel(Backend backend) {
 }
 const char* lastError() { return "HUB75 needs an ESP32-S3, P4 or S31"; }
 bool backendAvailable(Backend, size_t) { return false; }
-bool init(Hub75Handle&, Backend, const Pins&, uint16_t, uint16_t, uint8_t, uint8_t) { return false; }
+bool init(Hub75Handle&, Backend, const Pins&, const Hub75Geometry&) { return false; }
 bool start(Hub75Handle&) { return false; }
 uint8_t* buffer(Hub75Handle&) { return nullptr; }
 uint16_t refreshHz(const Hub75Handle&) { return 0; }

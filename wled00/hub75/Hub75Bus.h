@@ -85,20 +85,19 @@ struct Hub75Geometry {
     /// Does the row address lead the data, or lag it by one row?
     ///
     /// The classic HUB75 timing sets the address, clocks the row's data into
-    /// it and then strobes the latch, so the address leads the data.  A panel
-    /// whose shift register belongs to the row needs that: the data has to
-    /// arrive in the row it belongs to.
+    /// it, strobes the latch and only then lights the row, so the address
+    /// leads the data.  That is right on every panel, including one whose
+    /// shift register belongs to the row: the data has to arrive in the row it
+    /// belongs to.  It costs words, though: the row is lit in words of its
+    /// own, after the latch, so the frame is twice as long and the refresh
+    /// half.
     ///
     /// A panel whose shift register is shared between the rows takes the data
     /// whatever the address says and puts it in the row the latch names, so
     /// there the address may lag the data by a row, which is what MoonLight's
-    /// encoder does: the picture then reaches the panel in the frame it was
-    /// encoded, with no frame of latency.  On a panel with a row's own
-    /// register that lag shifts the picture one row down.
-    ///
-    /// Leading is the safer default: it is right on both kinds of panel, and
-    /// it costs one frame of latency, which at a panel's own refresh rate is
-    /// under a millisecond.
+    /// encoder does: the row that is lit while the next row's data clocks in
+    /// is the one latched a moment ago, so no word is spent on the window.
+    /// That is the cheaper order, and the one MoonLight's bench panel takes.
     bool addressLeadsData = true;
 
     /// Address steps one plane walks: the panel's scanRate, so a 1/16 panel steps 16 addresses whatever its height.
@@ -117,7 +116,7 @@ struct Hub75Geometry {
         if (rowsPerScan() % 2 != 0) return false;
         // The RGB frame and the encoded frame fit 32 bits on every target, counted in 64, so a 32-bit size_t holds every size the encode and its buffers use.
         const uint64_t rgbBytes = static_cast<uint64_t>(width) * height * 3;
-        const uint64_t encodedBytes = static_cast<uint64_t>(bitDepth) * scanRows() * (static_cast<uint64_t>(rowWords()) + holdWords()) * kBytesPerSlot;
+        const uint64_t encodedBytes = static_cast<uint64_t>(frameSlots()) * kBytesPerSlot;
         return rgbBytes <= kMaxFrameBytes && encodedBytes <= kMaxFrameBytes;
     }
 
@@ -132,9 +131,14 @@ struct Hub75Geometry {
     /// Words one (plane, row) group holds on the wire: the shift words plus the hold words. A wide row needs no hold words, so the pass is the row.
     size_t passWords() const { return rowWords() + holdWords(); }
 
-    /// Slots one encoded frame occupies, each plane stored once since storing plane p 2^p times costs 258,048 bytes at 6 bits on a 64x64 panel against 24,576; each group is `passWords()` wide, hold words included.
+    /// Words one (plane, row) group holds on the wire: the pass, plus the window the classic order needs after the latch (Hub75Encode.h). The lagging order lights the row inside the pass, so it adds nothing.
+    size_t groupWords() const {
+        return addressLeadsData ? (rowWords() + passWords()) : passWords();
+    }
+
+    /// Slots one encoded frame occupies, each plane stored once since storing plane p 2^p times costs 258,048 bytes at 6 bits on a 64x64 panel against 24,576; each group is `groupWords()` wide, and the frame ends with the group that blanks row 0 (Hub75Encode.h).
     size_t frameSlots() const {
-        return static_cast<size_t>(bitDepth) * scanRows() * passWords();
+        return static_cast<size_t>(bitDepth) * scanRows() * groupWords() + rowWords();
     }
 
     /// Bytes one encoded frame occupies: the one home for the size, which the platform asks for rather than recomputing.

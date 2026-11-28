@@ -1637,7 +1637,7 @@ BusHub75::BusHub75(BusConfig &bc, const ColorOrderMap &com)
   // switch.
   pins.clkFalling = reversed;
 
-  if (!hub75::init(_handle, backend, pins, _panelWidth, _panelHeight, _scanRate, _bitDepth)) {
+  if (!hub75::init(_handle, backend, pins, geo)) {
     const char* why = hub75::lastError();
     snprintf(_status, sizeof(_status), "%s", why ? why : "the panel would not start");
     cleanup();

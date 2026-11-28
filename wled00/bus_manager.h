@@ -96,8 +96,9 @@ struct BusConfig {
   // peripheral that clocks it out (0 = LCD_CAM, 1 = PARLIO, 2 = automatic).
   // The height follows from the LED count and the width.
   // hubLead is the address timing: 1 = the address leads the data (the
-  // classic timing, right on every panel), 0 = it lags the data by a row
-  // (MoonLight's timing, which a panel with a shared shift register takes).
+  // classic timing, right on every panel, at the cost of a longer frame),
+  // 0 = it lags the data by a row (MoonLight's timing, cheaper, for a panel
+  // with a shared shift register only).
   uint16_t hubWidth;
   uint8_t hubScan;
   uint8_t hubDepth;

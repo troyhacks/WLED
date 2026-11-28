@@ -211,7 +211,7 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
         hubDepth = hub["depth"] | 0;
         hubPeriph = hub["periph"] | 2;
         // The address timing: 1 = the address leads the data (the classic
-        // timing), 0 = it lags the data by a row (MoonLight's).
+        // timing), 0 = it lags the data by a row (MoonLight's, the cheaper one).
         hubLead = hub["lead"] | 1;
       }
       if (fromFS) {
