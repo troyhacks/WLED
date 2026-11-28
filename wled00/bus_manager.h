@@ -104,12 +104,16 @@ struct BusConfig {
   uint8_t hubDepth;
   uint8_t hubPeriph;
   uint8_t hubLead;
+  // hubOffset is the step between the address on the wire and the row it
+  // names: -1 for a panel whose rows sit one round from its address (the
+  // picture comes out a row out without it), 0 for the usual one.
+  int8_t hubOffset;
   BusConfig(uint8_t busType, uint8_t* ppins, uint32_t pstart, uint32_t len = 1, uint8_t pcolorOrder = COL_ORDER_GRB, bool rev = false, uint32_t skip = 0, byte aw=RGBW_MODE_MANUAL_ONLY, uint16_t clock_kHz=0U, uint32_t art_o=1, uint32_t art_l=1, uint8_t art_f=30) {
     refreshReq = (bool) GET_BIT(busType,7);
     type = busType & 0x7F;  // bit 7 may be/is hacked to include refresh info (1=refresh in off state, 0=no refresh)
     count = len; start = pstart; colorOrder = pcolorOrder; reversed = rev; skipAmount = skip; autoWhite = aw; frequency = clock_kHz;
     outputs = art_o; leds_per_output = art_l; fps_limit = art_f;
-    hubWidth = 0; hubScan = 0; hubDepth = 0; hubPeriph = 2; hubLead = 1;
+    hubWidth = 0; hubScan = 0; hubDepth = 0; hubPeriph = 2; hubLead = 1; hubOffset = 0;
     uint8_t nPins = 1;                                                                 // default = only one pin (clockless LEDs like WS281x)
     if ((type >= TYPE_NET_ARTNET_RGB) && (type <= TYPE_NET_E131_RGBW)) nPins = 4;     // virtual network bus. 4 "pins" store IP address
     if (type == TYPE_PARLIO_RGB || TYPE_PARLIO_RGBW) nPins = WLED_BUS_MAX_PINS;     // Parallel IO needs the widest array - 16 pins on the ESP32-P4
@@ -207,6 +211,9 @@ class Bus {
     virtual uint8_t  getHubDepth() const { return 0; }
     virtual uint8_t  getHubPeriph() const { return 0; }
     virtual uint8_t  getHubLead() const { return 0; }
+    // The step between the address on the wire and the row it names, for a
+    // panel whose rows sit one round from its address (Hub75Bus.h).
+    virtual int8_t   getHubOffset() const { return 0; }
     // The panel's own readings: the refresh the scan actually reaches, and the
     // line the bus drew its status on.  A HUB75 bus answers both; the rest
     // return zero and nothing.
@@ -655,6 +662,7 @@ class BusHub75 : public Bus {
     uint8_t  getHubDepth() const override { return _bitDepth; }
     uint8_t  getHubPeriph() const override { return _peripheral; }
     uint8_t  getHubLead() const override { return _lead; }
+    int8_t   getHubOffset() const override { return _offset; }
 
     // the panel's state, for the log and the console
     uint16_t getHubRefresh() const override { return _valid ? hub75::refreshHz(_handle) : 0; }
@@ -672,13 +680,14 @@ class BusHub75 : public Bus {
     uint8_t  _bitDepth = 6;
     uint8_t  _peripheral = 2;          // 0 = LCD_CAM, 1 = PARLIO, 2 = automatic
     uint8_t  _lead = 1;                // 1 = the address leads the data, 0 = it lags the data by a row
+    int8_t   _offset = 0;              // the step between the address and the row it names: -1 for a panel whose rows are one round
     uint8_t  _colorOrder = COL_ORDER_RGB;
     uint8_t  _pins[HUB75_PIN_COUNT] = { 255 };
     bool     _remapAtOutput = false;   // the LED map is applied here, at the output, not in the renderer
     bool     _dirty = true;            // the picture changed since the last encode
     hub75::Hub75Handle _handle = {};
     const ColorOrderMap& _colorOrderMap;
-    char _status[64] = { 0 };
+    char _status[96] = { 0 };   // the status line names the panel, its backend, the order and the offset
 };
 #endif
 

@@ -52,6 +52,19 @@ namespace hub75 {
 ///
 /// The lit window then cannot come before the latch, or the panel would show the row as it was a scan ago: the window follows the latch, in words of its own, and the group grows by the widest window. The tail is as long as the top plane's window at full brightness, so the frame's size does not move with the brightness slider.
 ///
+/// ## The panel's rows may sit a step round
+///
+/// An address names the row the latch loads and the row the light shows.  On
+/// some panels that row is not the one the address names but the one after
+/// it, and the picture comes out a row out: every row's content on the row
+/// below, wrapping inside each half.
+///
+/// The geometry carries the step (Hub75Bus.h, `addressOffset`) and the
+/// encoder takes the address off it, so a row's data is addressed to the row
+/// before it.  A panel that takes the address as it stands wants 0, and the
+/// step belongs to the panel, not to the order: it moves the address on the
+/// wire, so both orders are corrected by it.
+///
 /// ## The frame ends dark
 ///
 /// The bus is idle between scans, and an idle bus carries no address and no colour. A panel that is still enabled while the bus idles lights whichever row the address names, which for an idle bus is row 0: a ghost at the top and in the middle of the picture. So the frame ends with a group that clocks black into row 0 and latches it, and the ghost, if the hardware shows one, shows black.
@@ -79,10 +92,14 @@ inline size_t hub75EncodeFrame(const uint8_t* rgb, uint8_t* out, const Hub75Geom
     if (geo.scanRate > 16) addrBits = 5;        // 1/32
 
     // A row's address lines as one mask, built once per scan row rather than bit by bit on every word.
+    // The panel's rows may sit a step round from its address (Hub75Bus.h, addressOffset), so
+    // the address that names a row is the one before it: -1 for such a panel, 0 for the usual
+    // one, where the address names the row itself.
     auto addrMask = [&](uint16_t row) {
+        const int32_t a = (static_cast<int32_t>(row) + geo.addressOffset) & (rows - 1);
         uint16_t m = 0;
         for (uint8_t bit = 0; bit < addrBits; bit++)
-            if ((row >> bit) & 1) m |= static_cast<uint16_t>(1u << addr[bit]);
+            if ((a >> bit) & 1) m |= static_cast<uint16_t>(1u << addr[bit]);
         return m;
     };
     const size_t holdWords = kHold ? geo.holdWords() : 0;

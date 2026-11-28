@@ -141,6 +141,7 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
       char hd[4] = "HD"; hd[2] = 48+s; hd[3] = 0; //HUB75 bit depth
       char he[4] = "HE"; he[2] = 48+s; he[3] = 0; //HUB75 peripheral
       char hf[4] = "HF"; hf[2] = 48+s; hf[3] = 0; //HUB75 address timing: the address leads the data
+      char hg[4] = "HG"; hg[2] = 48+s; hg[3] = 0; //HUB75 address offset: the step between the address and the row it names
       // WLEDMM the type says whether this bus is there: a HUB75 panel's lines
       // have their own fields, so the plain pin fields are not the marker.
       if (!request->hasArg(lt)) {
@@ -218,6 +219,10 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
       // The checkbox is only sent when it is ticked, so a page without it
       // means the address lags the data, which is the default.
       busConfigs[s]->hubLead  = request->hasArg(hf) ? 1 : 0;
+      // The step between the address on the wire and the row it names: -1 for a
+      // panel whose rows sit one round from its address.  A page without the
+      // field means no step.
+      busConfigs[s]->hubOffset = request->hasArg(hg) ? request->arg(hg).toInt() : 0;
       busesChanged = true;
     }
     //doInitBusses = busesChanged; // we will do that below to ensure all input data is processed

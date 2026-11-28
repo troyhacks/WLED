@@ -100,6 +100,22 @@ struct Hub75Geometry {
     /// That is the cheaper order, and the one MoonLight's bench panel takes.
     bool addressLeadsData = true;
 
+    /// The panel's rows may sit a step round from its address: the row an
+    /// address names is the one *after* it on the panel.
+    ///
+    /// Measured on a 64x64 1/32 panel (2026-11-28): every row's content came
+    /// out one row lower, wrapping inside each half - the picture's row 0 on
+    /// the panel's row 1, its row 31 on the panel's row 0, and the same in
+    /// the other half.  A red ramp down the panel showed it as a smooth
+    /// rotation, not a scramble, and it was the same in both address orders,
+    /// so it is the panel's own row select and not the timing.
+    ///
+    /// The offset is that step: -1 for a panel whose rows are one round,
+    /// 0 for the usual one, where the address names the row itself.  It
+    /// moves the address the encoder puts on the wire, so the row's data is
+    /// addressed to the row before it (Hub75Encode.h).
+    int8_t addressOffset = 0;
+
     /// Address steps one plane walks: the panel's scanRate, so a 1/16 panel steps 16 addresses whatever its height.
     uint16_t scanRows() const { return scanRate; }
 

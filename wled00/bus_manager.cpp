@@ -1539,6 +1539,7 @@ BusHub75::BusHub75(BusConfig &bc, const ColorOrderMap &com)
   _bitDepth = bc.hubDepth ? bc.hubDepth : hub75::kHub75PortMaxBitDepth;
   _peripheral = bc.hubPeriph;
   _lead = bc.hubLead ? 1 : 0;
+  _offset = bc.hubOffset;
   _colorOrder = bc.colorOrder & 0x0F;
 #ifdef WLEDMM_REMAP_AT_OUTPUT
   _remapAtOutput = true;
@@ -1600,6 +1601,7 @@ BusHub75::BusHub75(BusConfig &bc, const ColorOrderMap &com)
   geo.scanRate = _scanRate;
   geo.bitDepth = _bitDepth;
   geo.addressLeadsData = _lead != 0;
+  geo.addressOffset = _offset;
   if (!geo.valid()) {
     snprintf(_status, sizeof(_status), "%ux%u does not divide into 1/%u scan row pairs",
              _panelWidth, _panelHeight, _scanRate);
@@ -1652,9 +1654,10 @@ BusHub75::BusHub75(BusConfig &bc, const ColorOrderMap &com)
 
   _len = bc.count;
   _valid = true;
-  snprintf(_status, sizeof(_status), "%ux%u, 1/%u scan, %u-bit (%s, %s address)",
+  snprintf(_status, sizeof(_status), "%ux%u, 1/%u scan, %u-bit (%s, %s address%s)",
            _panelWidth, _panelHeight, _scanRate, _bitDepth, hub75::backendName(_handle),
-           _lead ? "leading" : "lagging");
+           _lead ? "leading" : "lagging",
+           _offset ? (_offset < 0 ? ", rows one round" : ", rows one round the other way") : "");
   USER_PRINTF("[BusHub75] %s, %u LEDs, %u bytes of picture\n", _status, _len, _rgbLen);
 }
 
@@ -1763,6 +1766,7 @@ void BusHub75::show() {
   geo.scanRate = _scanRate;
   geo.bitDepth = _bitDepth;
   geo.addressLeadsData = _lead != 0;
+  geo.addressOffset = _offset;
   geo.brightness = _bri;   // the panel's brightness is the planes' lit time
   hub75::hub75Encode(src, hub75::buffer(_handle), geo);
   _dirty = false;
