@@ -342,6 +342,108 @@ The Arduino-only options go away: `CONFIG_ARDUINO_RUNNING_CORE`,
   gamma correction value came out as "2.", the browser refused that as a
   number, and the `required` field on the LED settings page was left empty -
   which stopped the **whole form** from being submitted.
+* **The SD card and the hosted coprocessor share the SDMMC controller, and
+  they must not share its slot.**  The P4 has one SDMMC controller with two
+  slots: slot 0 sits on the fixed IOMUX pins (39 to 44 - the SD card's own
+  pins), and slot 1 goes through the GPIO matrix and is where the C6's
+  SDIO link lives (pins 14 to 19).  The card was put on slot 1, because the
+  test for it read `CONFIG_ESP_HOSTED_SDIO_SLOT` - a name esp-hosted 3.x no
+  longer defines (it is `CONFIG_ESP_HOSTED_HOST_SDIO_SLOT` now), and a name
+  that is not defined counts as 0 in a `#if`.  So the card's first mount
+  attempt found the slot taken ("slot is not available"), and the cleanup of
+  that failed attempt deinitialized *that* slot - which was the
+  coprocessor's.  From then on the coprocessor's traffic went out of the
+  card's pins, where nobody answers it: every SDIO write timed out and the
+  transport gave up with an `abort()` ("Unrecoverable host sdio state" ->
+  "TRANSPORT_FAILURE: forcing host reset").  The card belongs on slot 0.
+
+
+## The hosted coprocessor's firmware
+
+The P4 has no radio of its own: its Wi-Fi is on a coprocessor on the board -
+the C6 - and the two talk over SDIO.  Both sides of that link are the
+ESP-Hosted component, and they have to be the same version of it: the host
+speaks RPC v2 over the link, and the coprocessor has to answer in that
+dialect.
+
+So the coprocessor's firmware is built here too, out of the component the
+P4's own build resolved - `managed_components/espressif__esp_hosted`, the
+directory the component manager put there.  The build is in `cp_firmware/`,
+a plain ESP-IDF project, and it takes the component with an
+`override_path` in its manifest:
+
+```yaml
+dependencies:
+  espressif/esp_hosted:
+    override_path: "../../managed_components/espressif__esp_hosted"
+```
+
+An overriding component is not copied and not linked into the managed
+components: the component manager builds from the directory itself and
+re-reads it every time.  So "whatever version of ESP-Hosted we have in
+managed_modules at the time" is not a rule to keep in step - it is what
+happens.
+
+**Why not a PlatformIO environment of its own.**  A second environment in
+this project would share the project's `dependencies.lock` and
+`managed_components` with the P4's build, and the two have different
+dependency sets: the coprocessor needs none of the P4's display drivers
+and the P4 needs none of the coprocessor's.  Whichever environment ran
+last would leave the other one re-resolving its components - which means
+downloading them again, and the build stops working offline.  A project of
+its own keeps the two apart, and the one thing they share - the component
+- is shared by path.
+
+**The build.**  `pio-scripts/build_cp_firmware.py` runs it as a `pre:`
+script of the P4's environments, so it is part of the build:
+
+```
+cmake -S cp_firmware -B cp_firmware/build -G Ninja -DIDF_TARGET=esp32c6 ...
+ninja -C cp_firmware/build network_adapter.elf
+```
+
+It is a target of its own as well - `pio run -t build_cp_firmware` - and
+that is what PlatformIO's IDE menu lists, under "Custom": *Build
+Coprocessor Firmware*.  It is the same build, for when the coprocessor's
+firmware is what changed and the P4's is not.
+
+The IDF, the toolchain and the IDF's own Python (the one with Kconfig's
+kconfgen and the component manager in it) all come from the PlatformIO
+installation, so nothing else has to be installed.  The image is made
+afterwards, with PlatformIO's esptool: the IDF makes its images with
+esptool too, and its Python environment does not have esptool in it -
+PlatformIO keeps esptool in its own.
+
+The image lands in `build_output/firmware/network_adapter_<version>.bin`,
+next to the P4's own firmware.  It is deliberately not put into the
+filesystem image: the image is built from the same directory for both
+builds, the Arduino build has no coprocessor to update, and the
+filesystem has no room for it anyway - the P4's filesystem partition is
+1.5 MB and the coprocessor's image is 1.16 MB of it.
+
+**How the board gets it.**  The board finds the file in its LittleFS at
+boot and pushes it to the coprocessor over the hosted link (see
+`wled00/ota_littlefs.cpp`), and deletes it afterwards.  It gets there
+through the board's own file manager: the filesystem of a running board
+holds the configuration and the presets and little else, so there is
+room for it.  (The filesystem *image* cannot carry it - that build fails
+with `LFS_ERR_NOSPC`, and it fails without the coprocessor's image too,
+because the web interface's files do not fit either.  That is not this
+build's problem - the IDF build has the web interface *in the
+application* (`html_ui.h`), not in the filesystem - but the filesystem
+image is built from the same directory for both builds, so it is worth
+knowing.)
+
+The version in the name is the version of the component the image was
+built from, and it is also the version the image carries - the P4
+compares the version in the image with the version the coprocessor
+reports, and the two have to be the same string or the P4 pushes the
+image over and over again.
+
+A failure here does not stop the P4's build: the coprocessor's image is
+an extra, and a build that stopped would leave no firmware at all.  Put
+`build_cp_firmware = strict` in the environment to have it stop the
+build instead.
 
 
 

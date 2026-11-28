@@ -122,18 +122,53 @@ static const char *TAG = "WLED";
   // which is the 512-byte status read, the first bulk transfer in the card's
   // bring-up.  So there are slower ways to try, and the card is mounted with
   // the first one that works.  The console says which one that was.
+  //
+  // On that silicon the one-line way comes first, because a bus that
+  // *fails* is not free.  The SDMMC controller is shared with the hosted
+  // coprocessor's SDIO transport, and a failed transfer is not a quiet
+  // thing: the driver resets the controller's FIFO and stops its DMA, and
+  // the two slots share that FIFO and those descriptors.  Three failed
+  // four-line attempts is three rounds of that - with the coprocessor's
+  // link live on the other slot.  The one-line way is the one that works
+  // here anyway, so it is tried first and the four-line ways stay as the
+  // fallback for a card that does not answer over one line.
+  //
+  // And the clock is the transport's clock - 40 MHz - on both.  The P4's
+  // SDMMC has one host clock divider for the whole controller (the slots
+  // have their own card dividers and their own clock gates, but the host
+  // divider is one register), and the driver re-applies a slot's clock
+  // before every transaction when the running clock is not the one that
+  // slot asked for.  So a card at 20 MHz and a transport at 40 MHz take
+  // the controller's clock from each other, thousands of times over a
+  // preload - and the clock that moves is the coprocessor's SDIO clock
+  // too, switched under it while it is sending frames.  The same clock
+  // for both leaves the divider alone.
   struct sd_bus_t {
     uint8_t width;        // data lines
     uint32_t freq_khz;    // the clock
     const char* what;
   };
-  static const sd_bus_t sd_buses[] = {
-    {4, SDMMC_FREQ_HIGHSPEED, "4-bit at 40 MHz"},
-    {4, SDMMC_FREQ_DEFAULT,   "4-bit at 20 MHz"},
-    {4, 10000,                "4-bit at 10 MHz"},
-    {1, SDMMC_FREQ_DEFAULT,   "1-bit at 20 MHz"},
-    {1, SDMMC_FREQ_PROBING,   "1-bit at 400 kHz"},
-  };
+  #if defined(CONFIG_ESP32P4_SELECTS_REV_LESS_V3) && CONFIG_ESP32P4_SELECTS_REV_LESS_V3
+    // The older silicon: the card does four lines, so the fast one is first.
+    static const sd_bus_t sd_buses[] = {
+      {4, SDMMC_FREQ_HIGHSPEED, "4-bit at 40 MHz"},
+      {4, SDMMC_FREQ_DEFAULT,   "4-bit at 20 MHz"},
+      {4, 10000,                "4-bit at 10 MHz"},
+      {1, SDMMC_FREQ_HIGHSPEED, "1-bit at 40 MHz"},
+      {1, SDMMC_FREQ_DEFAULT,   "1-bit at 20 MHz"},
+      {1, SDMMC_FREQ_PROBING,   "1-bit at 400 kHz"},
+    };
+  #else
+    // The rev 3: one line, at the transport's clock.
+    static const sd_bus_t sd_buses[] = {
+      {1, SDMMC_FREQ_HIGHSPEED, "1-bit at 40 MHz"},
+      {1, SDMMC_FREQ_DEFAULT,   "1-bit at 20 MHz"},
+      {4, SDMMC_FREQ_HIGHSPEED, "4-bit at 40 MHz"},
+      {4, SDMMC_FREQ_DEFAULT,   "4-bit at 20 MHz"},
+      {4, 10000,                "4-bit at 10 MHz"},
+      {1, SDMMC_FREQ_PROBING,   "1-bit at 400 kHz"},
+    };
+  #endif
 
   static void sdcard_power_on(void) {
     #if defined(CONFIG_IDF_TARGET_ESP32P4)
@@ -192,6 +227,33 @@ static const char *TAG = "WLED";
     }
 
     esp_err_t ret = ESP_FAIL;
+
+    // Which slot the hosted coprocessor's SDIO transport took.  The card
+    // and the coprocessor must not share the slot.
+    //
+    // The symbol that says which slot esp-hosted took is
+    // CONFIG_ESP_HOSTED_HOST_SDIO_SLOT.  The old name
+    // (CONFIG_ESP_HOSTED_SDIO_SLOT) does not exist any more - and a name
+    // that is not defined counts as 0 in a #if, which is what put the card
+    // on esp-hosted's slot.
+    //
+    // The card is on slot 0: the P4's fixed IOMUX pins 39 to 44, which is
+    // where the card is wired.  esp-hosted takes slot 1, whose pins are
+    // configurable (14 to 19 on this board).  This is the arrangement the
+    // ESP-Hosted "host and SD card on one controller" example uses.
+    #if defined(CONFIG_ESP_HOSTED_HOST_SDIO_SLOT) && (CONFIG_ESP_HOSTED_HOST_SDIO_SLOT == 0)
+      const int card_slot = SDMMC_HOST_SLOT_1;
+    #else
+      const int card_slot = SDMMC_HOST_SLOT_0;
+    #endif
+    #if defined(CONFIG_ESP_HOSTED_HOST_SDIO_SLOT)
+      const int cp_sdio_slot = CONFIG_ESP_HOSTED_HOST_SDIO_SLOT;
+    #else
+      const int cp_sdio_slot = -1;   // no coprocessor on this build
+    #endif
+    USER_PRINTF("SDMMC: the card takes slot %d, the hosted coprocessor slot %d\n",
+                card_slot, cp_sdio_slot);
+
     for (size_t i = 0; i < sizeof(sd_buses)/sizeof(sd_buses[0]); i++) {
       const sd_bus_t& bus = sd_buses[i];
       card = NULL;
@@ -200,13 +262,14 @@ static const char *TAG = "WLED";
       sdmmc_host_t host = SDMMC_HOST_DEFAULT();
       host.max_freq_khz = bus.freq_khz;
 
-      #if CONFIG_ESP_HOSTED_SDIO_SLOT == 0
-        host.slot = SDMMC_HOST_SLOT_1;
-      #elif CONFIG_ESP_HOSTED_SDIO_SLOT == 1
-        host.slot = SDMMC_HOST_SLOT_0;
-      #else
-        host.slot = SDMMC_HOST_SLOT_0;
-      #endif
+      // The card and the hosted coprocessor's SDIO transport share the P4's
+      // one SDMMC controller, and they must not share its slot either: the
+      // slot is what carries the pins and the bus width.  A card on
+      // esp-hosted's slot takes that slot away from it (the failed mount
+      // deinitializes the slot it was given, and that is esp-hosted's
+      // slot), and from then on the coprocessor's traffic goes out of the
+      // card's pins - where nobody answers it.
+      host.slot = card_slot;
 
       sdmmc_slot_config_t slot_config = {
           .clk = GPIO_NUM_43,
@@ -1568,12 +1631,20 @@ void WLED::setup() {
         ESP_ERROR_CHECK(esp_hosted_init());
         ESP_ERROR_CHECK(esp_hosted_connect_to_slave());
         ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_restore());
-        esp_hosted_coprocessor_fwver_t c6_fw_version;
-        ESP_ERROR_CHECK_WITHOUT_ABORT(esp_hosted_get_coprocessor_fwversion(&c6_fw_version));
-        if (c6_fw_version.major1 >= 2 && c6_fw_version.major1 <= 1000) {
+        esp_hosted_coprocessor_fwver_t c6_fw_version = {};
+        esp_err_t fwver_ret = esp_hosted_get_coprocessor_fwversion(&c6_fw_version);
+        if (fwver_ret == ESP_OK) {
           USER_PRINTF("ESP-Hosted C6 Firmware is version %d.%d.%d\n", c6_fw_version.major1, c6_fw_version.minor1, c6_fw_version.patch1);
+          if (c6_fw_version.major1 < 2) {
+            USER_PRINTF("ESP-Hosted C6 Firmware is older than verion 2.15.12\n");
+          }
         } else {
-          USER_PRINTF("ESP-Hosted C6 Firmware is older than verion 2.15.12\n");
+          // No answer is not the same thing as "too old": an old
+          // coprocessor still answers, with an old version.  A coprocessor
+          // that does not answer does not speak the protocol this host
+          // library speaks (RPC V2), and the OTA below needs a coprocessor
+          // that answers - so it has to be flashed directly.
+          USER_PRINTF("ESP-Hosted C6 Firmware version unknown (%s) - the coprocessor does not answer the version request\n", esp_err_to_name(fwver_ret));
         }
         esp_err_t check = ota_littlefs_perform(true);
         if (check == ESP_HOSTED_SLAVE_OTA_COMPLETED) {

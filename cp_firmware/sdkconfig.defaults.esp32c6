@@ -1,0 +1,39 @@
+# The C6's own settings - the coprocessor chip of the WLED-MM-P4.
+#
+# The same set the ESP-Hosted "coprocessor" example uses for a C6
+# (examples/system/get_cp_fw_version/cp in the component): the C6 runs
+# its Wi-Fi at 160 MHz, has no Bluetooth here, and keeps its partition
+# table in the shared file.
+#
+# The file is named sdkconfig.defaults.esp32c6, so the IDF reads it for
+# this target - and it wins over sdkconfig.defaults.
+
+# ── CPU ───────────────────────────────────────────────────────────────
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_160=y
+
+# ── Bluetooth ─────────────────────────────────────────────────────────
+# Not used: the C6 on this board is the Wi-Fi coprocessor only.
+CONFIG_BT_ENABLED=n
+
+# ── Partition table ───────────────────────────────────────────────────
+# The same file the shared settings name - the hosted OTA needs the two
+# OTA slots in it.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_eh_cp_ota_4m.csv"
+
+# ── Mempool ───────────────────────────────────────────────────────────
+CONFIG_ESP_CACHE_MALLOC=y
+
+# ── Wi-Fi buffers ─────────────────────────────────────────────────────
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=20
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=64
+CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=64
+CONFIG_ESP_WIFI_AMPDU_TX_ENABLED=y
+CONFIG_ESP_WIFI_TX_BA_WIN=32
+CONFIG_ESP_WIFI_AMPDU_RX_ENABLED=y
+CONFIG_ESP_WIFI_RX_BA_WIN=32
+CONFIG_ESP_WIFI_RX_IRAM_OPT=y
+CONFIG_ESP_WIFI_TX_IRAM_OPT=y
+
+# ── Optimizations ─────────────────────────────────────────────────────
+CONFIG_COMPILER_OPTIMIZATION_PERF=y

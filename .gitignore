@@ -36,10 +36,19 @@ BUILD.md
 # The ESP-IDF build's own files: the resolved configuration and the lock file
 # for the managed components.  Both are per-environment and are regenerated.
 sdkconfig.*
+# The IDF's resolved configuration - the file is named exactly "sdkconfig"
+sdkconfig
 !sdkconfig.defaults
 # The per-environment defaults are ours, not the generated config
 !sdkconfig.*.defaults
+# The IDF's own name for the target's defaults (sdkconfig.defaults.<target>)
+!sdkconfig.defaults.*
 dependencies.lock
+
+# The coprocessor's firmware project (cp_firmware/): its build tree is
+# generated, and so is the image the build leaves next to the firmware.
+cp_firmware/build/
+build_output/firmware/network_adapter*.bin
 
 # the AudioReactive simulation's data: the audio cache, the ODF cache and
 # the ground-truth onsets are hundreds of megabytes and are rebuilt by the

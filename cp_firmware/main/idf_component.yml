@@ -1,0 +1,19 @@
+## The coprocessor firmware's dependencies.
+##
+## The esp-hosted component comes from the P4's own managed_components -
+## not from the registry.  The two sides of the hosted link have to speak
+## the same protocol, and the component in managed_components is the one
+## the P4's build resolved (wled00/idf_component.yml pins its version), so
+## the coprocessor is built from that very directory.
+##
+## "override_path" is what makes the component manager use a directory as
+## it is instead of fetching it: the sources are compiled from there, so
+## there is no copy to keep in step and no version to get wrong.
+##
+## The path is relative to this file.
+
+dependencies:
+  idf: ">=6.1,<6.2"
+
+  espressif/esp_hosted:
+    override_path: "../../managed_components/espressif__esp_hosted"

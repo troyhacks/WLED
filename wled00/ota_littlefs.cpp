@@ -35,7 +35,18 @@
 static const char* TAG = "ota_littlefs";
 
 #ifndef CHUNK_SIZE
-#define CHUNK_SIZE 1500
+// The chunk has to fit in one RPC frame.  The hosted link's payload buffer
+// is 1536 bytes, and the frame header and the OTA envelope take 48 of them,
+// so 1488 bytes is what one OTA write can carry.
+//
+// The number matters: the host library refuses a chunk that is one byte
+// over the limit *before* it reaches the wire, so an over-sized chunk
+// fails at once, with nothing from the coprocessor to show for it.  A
+// 1500-byte chunk did exactly that - every write failed with ESP_FAIL and
+// the coprocessor never heard of it.  The library knows the limit, so ask
+// it rather than guessing: the limit moves with the transport (the SDIO
+// buffer size is a Kconfig option).
+#define CHUNK_SIZE EH_HOST_CP_OTA_CHUNK_MAX
 #endif
 
 /**
