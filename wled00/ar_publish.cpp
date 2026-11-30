@@ -369,6 +369,22 @@ void arSetTempoLive(bool live) {
   arTempoLive = live;
 }
 
+// The fake fill SETTING - see arSetFakeFillWanted().
+//
+// It lives here, beside the frames, and not in one of them: it is a choice
+// the user made, and a choice must survive a board that measures nothing.
+static bool arFakeFillWantedFlag = false;
+
+void arSetFakeFillWanted(bool on) {
+  ArPublishGuard guard;
+  arFakeFillWantedFlag = on;
+}
+
+bool arFakeFillWanted(void) {
+  ArPublishGuard guard;
+  return arFakeFillWantedFlag;
+}
+
 // The HANDOFF: the correction that keeps the light from teleporting when
 // the grid moves.
 //
@@ -635,8 +651,14 @@ static void arApplyHandoff(ArBeatSource* b) {
   //
   // A Pioneer is never given a fake fill: it knows the song, and a fill
   // it does not have is a fill it does not want.
+  //
+  // A board that FOLLOWS another board's beat is in the same place, and for
+  // the same reason: the sender's fill travels WITH the beat, and there is
+  // only ONE fill - the sender's.  A board that invented one of its own
+  // would show a fill the sender does not have, and the wall would
+  // disagree with itself.
   b->fakeFillOn = 0;
-  if (b->fakeFill && b->sourceId != AR_SRC_PROLINK && b->live) {
+  if (b->fakeFill && b->sourceId != AR_SRC_PROLINK && b->sourceId != AR_SRC_NETWORK && b->live) {
     const uint64_t id = ((uint64_t)b->markGen << 32) | (uint64_t)(b->barCount / 4u);
     if (id != arFakeFillMeasure) {
       arFakeFillMeasure = id;
@@ -674,14 +696,16 @@ static volatile uint8_t  arNetBeatInBar    = 0;
 static volatile float    arNetBeatProgress = 0.0f;
 static volatile uint32_t arNetBeatElapsed  = 0;
 static volatile uint32_t arNetBeatAtMs     = 0;
+static volatile uint8_t  arNetBeatFill     = 0;   // the sender's own answer: the bar is in a fill
 static constexpr uint32_t AR_NET_BEAT_STALE_MS = 2000;   // a sender silent this long has stopped
 static inline uint32_t arNetNowMs() { return (uint32_t)(esp_timer_get_time() / 1000ULL); }   // the native timer, as the handoff uses
 
-void arPublishNetworkBeat(float bpm, uint8_t beatInBar, float beatProgress, uint32_t beatsElapsed) {
+void arPublishNetworkBeat(float bpm, uint8_t beatInBar, float beatProgress, uint32_t beatsElapsed, uint8_t fill) {
   arNetBeatBpm      = bpm;
   arNetBeatInBar    = beatInBar;
   arNetBeatProgress = beatProgress;
   arNetBeatElapsed  = beatsElapsed;
+  arNetBeatFill     = fill;
   arNetBeatAtMs     = arNetNowMs();
 }
 
@@ -784,6 +808,8 @@ bool arGetSourceBeat(ArSourceBeat* d) {
       d->barsElapsed  = d->beatsElapsed / 4u;
       d->connected    = 1;
       d->sourceId     = AR_SRC_NETWORK;
+      // The sender's FILL: the bar we are in is one of the sender's fills.
+      d->fill         = arNetBeatFill;
       return true;
     }
   }
@@ -871,6 +897,19 @@ static void arApplySourceBeat(ArBeatSource* b, const ArSourceBeat& src,
       b->markAt   = tf.deckElapsedAtMark;
     }
   }
+
+  // The SOURCE's own answer about the FILL.
+  //
+  // A board that follows another board's beat gets the sender's fills with
+  // the beat: the sender says "this bar is a fill" - it is the song's own
+  // fill, or one it invented - and every board that follows it shows the
+  // same one.  Without this the fills stopped at the sender, and the boards
+  // that follow it never saw one.
+  //
+  // It is used when there is no PHRASE of our own: the phrase is the song's
+  // structure, and it knows better than the flag.
+  if (!b->phraseOn) b->phraseFill = src.fill;
+
   const bool override = b->markOn != 0;
   b->deckOverride = override ? 1 : 0;
   if (override) {
@@ -931,7 +970,12 @@ ArBeatSource arGetBeatSource(bool ignoreProLink) {
   // The FAKE FILLS setting: the board invents a fill for the sources that
   // have no idea where the song's fills are.  It is asked for by the user,
   // and the handoff below works out whether the bar we are in is one.
-  b.fakeFill = (haveTf && tf.fakeFill) ? 1 : 0;
+  //
+  // It is read from the SETTING and not from the published frame: a board
+  // that receives its beat over the MoonModules sync measures nothing, so it
+  // has no frame - and the fills it was asked for would be off on exactly
+  // the board that has no source of its own to invent them.
+  b.fakeFill = arFakeFillWanted() ? 1 : 0;
 
   // A DECK, if there is one.
   //

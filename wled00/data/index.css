@@ -1026,6 +1026,18 @@ input[type=range]::-moz-range-thumb {
 	color: var(--c-y);
 }
 
+/* The LOCKED box: a board that follows another board's beat does not invent
+ * fills - the sender's fill travels with the beat, and there is only one of
+ * it.  The box shows the state and cannot be clicked, so only the box is
+ * dimmed and the FILL light still says what it says. */
+#tempowrap .tchk.locked {
+	cursor: default;
+}
+#tempowrap .tchk.locked input {
+	opacity: 0.45;
+	cursor: default;
+}
+
 /* The panel CENTRED in the title bar.
  *
  * Above 1250px there is room for the panel to sit in the MIDDLE of the

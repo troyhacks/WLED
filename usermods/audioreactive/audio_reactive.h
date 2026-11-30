@@ -7116,7 +7116,11 @@ class AudioReactive : public Usermod {
       if (f.hasBeat) {   // another board's beat: a beat source here (AR_SRC_NETWORK), after the decks
         mmRxBeat = f.beat;
         mmRxBeatMs = millis();
-        arPublishNetworkBeat(f.beat.bpm100 / 100.0f, f.beat.beatInBar, f.beat.phase / 256.0f, f.beat.beatCount);
+        // The sender's FILL goes with the beat: the bar we are in is one of
+        // the sender's fills - the song's own, or one it invented - and the
+        // boards that follow it are to show the same one.
+        arPublishNetworkBeat(f.beat.bpm100 / 100.0f, f.beat.beatInBar, f.beat.phase / 256.0f,
+                             f.beat.beatCount, (f.beat.flags & MM_BEAT_FILL) ? 1 : 0);
       }
       return true;
     }
@@ -8401,7 +8405,12 @@ class AudioReactive : public Usermod {
         t["song_phrase"]   = tf.songPhrase != 0;
         // The FAKE FILLS: the board inventing a fill for the sources that
         // have no idea where the song's fills are.
-        t["fake_fills"]    = tf.fakeFill != 0;
+        //
+        // It is the SETTING, and not the published frame's copy of it: a
+        // board that RECEIVES its beat over the MoonModules sync measures
+        // nothing, so it publishes no frame - and the fills it was asked for
+        // would read as off on exactly that board.
+        t["fake_fills"]    = arFakeFillWanted();
         {
           ArSongPhrase ph;
           if (arCopySongPhrase(&ph) && ph.index >= 0) {
@@ -9739,6 +9748,12 @@ class AudioReactive : public Usermod {
           arSettingsEdit([want](ArLiveSettings& st) {
             st.tempoFakeFill = want;
           });
+          // The CORE keeps the setting as well, because the beat source is
+          // arbitrated there - and a board that RECEIVES its beat over the
+          // MoonModules sync publishes no tempo frame of its own.  A setting
+          // that lived only in that frame would read as OFF there, and the
+          // page's checkbox would undo itself the moment the board answered.
+          arSetFakeFillWanted(want);
           doSerializeConfig = true;
           USER_PRINTF("AR: fills are %s\n",
                       want ? "faked where the source has none" : "the song's own only");
@@ -10466,6 +10481,12 @@ class AudioReactive : public Usermod {
           if (havePhrase) st.tempoSongPhrase = (phraseRead != 0);
           if (haveFill) st.tempoFakeFill = (fillRead != 0);
         });
+        // The fake fills go to the CORE as well: the beat source is
+        // arbitrated there, and a board that receives its beat over the
+        // MoonModules sync has no published frame of its own to read them
+        // from.  Without this the setting would be off on that board until
+        // the page's checkbox was used again.
+        arSetFakeFillWanted(arSettingsSnapshot().tempoFakeFill);
       }
 
       // ---- keys that are gone ----

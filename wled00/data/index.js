@@ -2512,13 +2512,28 @@ function tempoUpdate(t)
 	// A deck that knows the song says where its fills are.  The other
 	// sources know nothing at all, so this is the board making one up: the
 	// last bar of a four-bar measure, a quarter of the time.
+	//
+	// A board that FOLLOWS another board's beat does not invent fills: the
+	// sender's fill travels with the beat, and there is only ONE of it.
+	// The box shows the state anyway - and it cannot be clicked, because a
+	// click would say "this board invents fills" while the board does not.
+	// Only a script can set it, for a board that will be sending later.
+	var follows = (sid === 4);
 	var sf = gId('tempoFills');
 	if (sf) {
 		var fbox = sf.querySelector('input');
-		if (fbox && fbox.checked !== !!t.ff) fbox.checked = !!t.ff;
+		if (fbox) {
+			if (fbox.checked !== !!t.ff) fbox.checked = !!t.ff;
+			fbox.disabled = follows;
+		}
 		sf.classList.toggle('on', !!t.ff);
-		sf.classList.toggle('fill', !!t.ffon);
-		sf.title = t.ffon ? "A FAKE fill - the board invented it" : "Fake a fill on the last bar of a four-bar measure";
+		// The FILL: the one the board invented, or - when the board follows
+		// another one - the one that arrived with the beat.
+		sf.classList.toggle('fill', follows ? !!t.fill : !!t.ffon);
+		sf.classList.toggle('locked', follows);
+		sf.title = follows
+			? (t.fill ? "A FILL from the board sending the beat" : "The fills come from the board sending the beat")
+			: (t.ffon ? "A FAKE fill - the board invented it" : "Fake a fill on the last bar of a four-bar measure");
 	}
 	// The downbeat's MARK is a state only with a deck.  With the
 	// estimator the button is one-shot: it always marks the beat that is

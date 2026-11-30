@@ -298,6 +298,13 @@ struct ArSourceBeat {
   uint32_t barsElapsed;   // the source's own count of bars into the song
   uint8_t  connected;     // 1 when the source is there
   uint8_t  sourceId;      // an ArSourceId
+  // The FILL: 1 when the source says the bar we are in is a fill.
+  //
+  // Only the network source has one: a board that relays another board's
+  // beat carries the sender's fills with it, so every board on the wall
+  // sees the same one. The sources that know the song (a Pioneer deck) say
+  // it through the PHRASE instead.
+  uint8_t  fill;          // 1 when the bar is in a fill
 };
 
 // The deck that is driving, if there is one.
@@ -312,7 +319,11 @@ bool arGetSourceBeat(ArSourceBeat* d);
 // source after the decks and Ableton, so a deck this board hears itself still
 // wins; it counts while packets keep coming, and its phase runs on at its
 // tempo between them.
-void arPublishNetworkBeat(float bpm, uint8_t beatInBar, float beatProgress, uint32_t beatsElapsed);
+//
+// The fill says whether the bar we are in is a fill: the sender's own answer,
+// carried with the beat, so the boards that follow it see the same fill it
+// does.
+void arPublishNetworkBeat(float bpm, uint8_t beatInBar, float beatProgress, uint32_t beatsElapsed, uint8_t fill);
 
 // The BEAT SOURCE: the board's one answer to "what is the beat?"
 //
@@ -457,6 +468,30 @@ void arCopyTempoLocked(ArTempoFrame* dest);
 
 // Forget the published tempo frame.
 void arResetTempo();
+
+// ---------------------------------------------------------------------------
+// THE FAKE FILL SETTING.
+//
+// The user asks the board to invent a fill for the sources that have none:
+// the last bar of a four-bar measure, now and then.
+//
+// It is a SETTING and not a measurement, and that is why it is kept HERE and
+// not in the published tempo frame.
+//
+// It matters on a board that RECEIVES its beat over the MoonModules sync:
+// that board runs no local analysis, so it publishes no tempo frame at all -
+// and a setting that lived in the frame would read as OFF there.  The page's
+// "fills" checkbox would then undo itself the moment the board answered, and
+// the user could not turn the fills on on the board that needs them.
+//
+// The AudioReactive usermod owns the setting and pushes it here; the core
+// keeps it, so that the ONE arbitration (arGetBeatSource) answers from it
+// whether the board is measuring the sound or receiving the beat.
+// ---------------------------------------------------------------------------
+void arSetFakeFillWanted(bool on);
+
+// Is the fake fill wanted? The setting, as the board has it.
+bool arFakeFillWanted(void);
 
 // ---------------------------------------------------------------------------
 // The SONG PHRASE.
