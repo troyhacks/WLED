@@ -66,3 +66,4 @@ __pycache__/
 tools/beat_handoff_frames.json
 .clangd
 .vscode/extensions.json
+tools/ESP32-HUB75-MatrixPanel-DMA
