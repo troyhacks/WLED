@@ -1395,6 +1395,24 @@ static inline void beatRowPut(uint32_t i, uint32_t c) {
   else              SEGMENT.setPixelColor(i, c);
 }
 
+// Where the Beat Sweep draws: along the segment's MAPPED strip.
+//
+// The Beat Sweep is a 1D effect, so on a 2D matrix the segment's
+// "Expand 1D FX" mapping is what decides where its strip goes - the
+// pixels as one long strip, a bar up the matrix, an arc around it - and
+// the drawing has to go through setPixelColor, which is where that
+// mapping lives.  The strip's LENGTH is the segment's VIRTUAL length,
+// the length the mapping makes, and not the width of the first row.
+static inline uint16_t beatStripLength(void) {
+  // The strip's length, capped at what a uint16_t holds: a matrix with
+  // more pixels than that would wrap the counter and never end.
+  return (uint16_t)((SEGLEN > 65535u) ? 65535u : SEGLEN);
+}
+
+static inline void beatStripPut(uint32_t i, uint32_t c) {
+  SEGMENT.setPixelColor(i, c);
+}
+
 /*
  * Bar Mover.
  *
@@ -1674,6 +1692,13 @@ static const char _data_FX_MODE_PHRASE_MOVER[] PROGMEM = "Phrase Mover ☾🐺@T
  * bands this build publishes separately - are laid along the strip as a
  * ribbon, and the light sweeps over them.
  *
+ * The STRIP is the segment's own, mapped the way the segment says it
+ * should be: on a plain strip it is the strip, and on a matrix it is
+ * whatever the "Expand 1D FX" setting makes of it - the pixels as one
+ * long strip, a bar up the matrix, an arc around it.  The effect draws
+ * through setPixelColor, which is where that mapping lives, so the
+ * setting is honoured instead of ignored.
+ *
  * The sub-effect slider picks ONE of thirty-two, and it is two choices
  * at once:
  *
@@ -1711,7 +1736,7 @@ static const char _data_FX_MODE_PHRASE_MOVER[] PROGMEM = "Phrase Mover ☾🐺@T
  */
 uint16_t mode_beat_sweep(void) {
   const BeatClock clk = beatClock();
-  const uint16_t n = beatRowLength();
+  const uint16_t n = beatStripLength();
   if (n < 2) return mode_static();
 
   // ---- the audio --------------------------------------------------------
@@ -2095,7 +2120,7 @@ uint16_t mode_beat_sweep(void) {
       ribbon[x] = (uint8_t)(((uint32_t)ribbon[x] * 3u + (uint32_t)(v * 255.0f)) / 4u);
       const uint32_t ribCol = SEGMENT.color_from_palette(
           (uint8_t)(constrain(centre, 0, NUM_GEQ_CHANNELS - 1) * 16), false, PALETTE_SOLID_WRAP, 0);
-      beatRowPut(x, beatFade(ribCol, sens * 0.55f * ((float)ribbon[x] / 255.0f)));
+      beatStripPut(x, beatFade(ribCol, sens * 0.55f * ((float)ribbon[x] / 255.0f)));
     }
   }
 
@@ -2107,22 +2132,22 @@ uint16_t mode_beat_sweep(void) {
     const uint16_t w = (uint16_t)max(1.0f, bass * (float)n * 0.4f);
     for (uint16_t x = 0; x < w; x++) {
       const float f = sens * bass * (1.0f - (float)x / (float)w);
-      beatRowPut(x, beatFade(col, f));
-      beatRowPut((uint32_t)(n - 1 - x), beatFade(col, f));
+      beatStripPut(x, beatFade(col, f));
+      beatStripPut((uint32_t)(n - 1 - x), beatFade(col, f));
     }
   }
 
   if (layer == 6) {
     // The rail: the whole strip lit at the level, under the light.
     for (uint16_t x = 0; x < n; x++) {
-      beatRowPut(x, beatFade(col, sens * level * 0.35f));
+      beatStripPut(x, beatFade(col, sens * level * 0.35f));
     }
   }
 
   if (layer == 5 && peakVal > 8) {
     // The peak line: a mark on the ribbon at the band that is loudest.
     const uint16_t px = (uint16_t)(((uint32_t)peakBand * n) / NUM_GEQ_CHANNELS + n / (2u * NUM_GEQ_CHANNELS));
-    beatRowPut((uint32_t)constrain((int)px, 0, (int)n - 1), beatFade(col, 0.75f));
+    beatStripPut((uint32_t)constrain((int)px, 0, (int)n - 1), beatFade(col, 0.75f));
   }
 
   // ---- the downbeat flash ------------------------------------------------
@@ -2131,7 +2156,7 @@ uint16_t mode_beat_sweep(void) {
     // the beat's own phase, so it needs no timer of its own and it
     // scales with the music.
     const float f = 1.0f - clk.beatPhase / 0.18f;
-    for (uint16_t x = 0; x < n; x++) beatRowPut(x, beatFade(SEGCOLOR(2), f * 0.55f));
+    for (uint16_t x = 0; x < n; x++) beatStripPut(x, beatFade(SEGCOLOR(2), f * 0.55f));
   }
 
   // ---- the light, and the tail behind it --------------------------------
@@ -2176,8 +2201,8 @@ uint16_t mode_beat_sweep(void) {
       // The WHITE light is drawn as the literal, with no fade towards
       // anything: a palette owns the colour slots, and anything that
       // fades towards one comes out the colour of the palette.
-      if (whiteLight && w > 0.7f) beatRowPut(x, 0x00FEFEFEu);
-      else beatRowPut(x, beatFade(c, w));
+      if (whiteLight && w > 0.7f) beatStripPut(x, 0x00FEFEFEu);
+      else beatStripPut(x, beatFade(c, w));
     }
   }
 
@@ -2188,13 +2213,13 @@ uint16_t mode_beat_sweep(void) {
     for (int k = -1; k <= 1; k++) {
       const int32_t q = p + k;
       if (q < 0 || q >= (int)n) continue;
-      beatRowPut((uint32_t)q, beatFade(SEGCOLOR(0), (k == 0) ? 0.9f : 0.4f));
+      beatStripPut((uint32_t)q, beatFade(SEGCOLOR(0), (k == 0) ? 0.9f : 0.4f));
     }
   }
 
   return FRAMETIME;
 }
-static const char _data_FX_MODE_BEAT_SWEEP[] PROGMEM = "Beat Sweep ☾🐺@Cycle,Sensitivity,Width,Hue,Effect,Trail,Loop,Beat;Light,BG,Downbeat;;1v;sx=128,ix=128,c1=96,c2=0,c3=12,o1=1,o2=0,o3=0,pal=11";
+static const char _data_FX_MODE_BEAT_SWEEP[] PROGMEM = "Beat Sweep ☾🐺@Cycle,Sensitivity,Width,Hue,Effect,Trail,Loop,Beat;Light,BG,Downbeat;;1v;sx=128,ix=128,c1=96,c2=0,c3=12,o1=1,o2=0,o3=0,pal=11,m12=1"; // Bar
 
 
 /*
