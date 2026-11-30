@@ -245,6 +245,14 @@ class Bus {
       return true;
     }
     virtual bool hasWhite() const { return Bus::hasWhite(_type); }
+
+    // Whether this bus applies the brightness to the colour itself, the way
+    // the output stage does: the parallel WS281x driver scales the value it
+    // packs, the network bus sends the brightness in the packet.  A bus that
+    // does must be given the colour unscaled, or the brightness is applied
+    // twice - and on a panel whose brightness is the lit time, twice means
+    // the slider cannot dim anything at all.
+    virtual bool scalesColour() const { return false; }
     static  bool hasWhite(uint8_t type) {
       if ((type >= TYPE_WS2812_1CH && type <= TYPE_WS2812_WWA) || type == TYPE_SK6812_RGBW || type == TYPE_TM1814 || type == TYPE_UCS8904) return true; // digital types with white channel
       if (type > TYPE_ONOFF && type <= TYPE_ANALOG_5CH && type != TYPE_ANALOG_3CH) return true; // analog types with white channel
@@ -672,6 +680,9 @@ class BusHub75 : public Bus {
     uint8_t  getHubLead() const override { return _lead; }
     uint8_t  getHubBlank() const override { return _blank; }
     uint8_t  getHubBlend() const override { return _blend; }
+    // The brightness is the panel's lit time, so the colour must reach the
+    // encoder unscaled - the core is told not to scale it.
+    bool     scalesColour() const override { return true; }
     int8_t   getHubOffset() const override { return _offset; }
 
     // the panel's state, for the log and the console

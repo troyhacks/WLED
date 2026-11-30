@@ -87,6 +87,11 @@ bool strip_uses_global_leds(void) __attribute__((pure));  // WLEDMM implemented 
 #define FAIR_DATA_PER_SEG (MAX_SEGMENT_DATA / strip.getMaxSegments())
 
 #define NUM_COLORS       3 /* number of colors per segment */
+// WLEDMM: the bus that draws the 2D matrix scales the colour itself - a panel
+// whose brightness is the lit time cannot have it scaled on the way in as well,
+// or the brightness is applied twice and the slider cannot dim anything.
+extern bool g_busScalesColour;
+
 #define SEGMENT          strip._segments[strip.getCurrSegmentId()]
 #define SEGENV           strip._segments[strip.getCurrSegmentId()]
 //#define SEGCOLOR(x)      strip._segments[strip.getCurrSegmentId()].currentColor(x, strip._segments[strip.getCurrSegmentId()].colors[x])
@@ -781,7 +786,8 @@ typedef struct Segment {
         if ((unsigned(x) >= _2dWidth) || (unsigned(y) >= _2dHeight)) return;   // check if (x,y) are out-of-range - due to 2's complement, this also catches negative values
         if (!_brightness && !transitional) return;                             // black-out
 
-        uint32_t scaled_col = (_brightness == 255) ? col : color_fade(col, _brightness);  // calculate final color
+        // WLEDMM: a bus that scales the colour itself wants it unscaled.
+        uint32_t scaled_col = (g_busScalesColour || _brightness == 255) ? col : color_fade(col, _brightness);  // calculate final color
         setPixelColorXY_fast(x, y, col, scaled_col, int(_2dWidth), int(_2dHeight));       // call "fast" function
       }
     }

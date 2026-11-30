@@ -165,16 +165,13 @@ inline size_t hub75EncodeFrame(const uint8_t* rgb, uint8_t* out, const Hub75Geom
         // is then the number of its planes that are on, and the picture is
         // posterised.  Deep enough, every plane carries its own binary weight
         // and the picture is smooth.
-        // The window's length does **not** follow the brightness.  The core
-        // already scales the colour by the segment's brightness on its way to
-        // the bus (its `scaled_col`), so scaling the window as well would dim
-        // the picture twice - and the effects that draw the framebuffer
-        // themselves (the PPA ones) scale the colour once, so the two paths
-        // would not even agree with each other.
-        //
-        // The brightness is the picture's, carried by its planes; the window
-        // is the panel's.  At full brightness this changes nothing.
-        const size_t active = windowMax;
+        // The window's length follows the brightness, the old driver's way:
+        // the brightness is the panel's lit time.  The colour arrives
+        // unscaled - the bus says so and the core does not scale it - so this
+        // is the only place the brightness acts, and the only place it can
+        // act: a panel's brightness is binary, the picture's planes carry the
+        // shades and the lit time carries the brightness.
+        const size_t active = static_cast<size_t>((static_cast<uint64_t>(windowMax) * geo.brightness) / 255);
         auto windowFor = [&](uint8_t p) {
             if (p < geo.transitionBit) {
                 const size_t shift = geo.transitionBit - p;

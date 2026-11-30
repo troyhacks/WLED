@@ -13309,14 +13309,6 @@ uint16_t IRAM_ATTR mode_AkemiPPA() {
 
   // Build color lookup table (indices 0-8 from original akemi data)
   // 0 = transparent/black, 1-8 = various colors
-  //
-  // The table is scaled by the segment's brightness, the same way the pixel
-  // path scales a colour on its way to the bus (its `scaled_col`).  Without it
-  // this effect draws at full scale while the same effect drawn pixel by pixel
-  // is dimmed, so the two do not match - and on a panel whose brightness is
-  // the lit time rather than a scale on the values, the difference is the
-  // whole brightness slider.
-  const uint8_t lutBri = SEGMENT.currentBri(255);
   struct { uint8_t r, g, b; } colorLUT[9] = {
     {0, 0, 0},                                              // 0: transparent
     {baseArmsColor.r, baseArmsColor.g, baseArmsColor.b},    // 1: base arms
@@ -13328,13 +13320,6 @@ uint16_t IRAM_ATTR mode_AkemiPPA() {
     {eyesMouthColor.r, eyesMouthColor.g, eyesMouthColor.b},  // 7: eyes/mouth
     {cheekColor.r, cheekColor.g, cheekColor.b}               // 8: cheeks (audio reactive)
   };
-  if (lutBri < 255) {
-    for (uint8_t i = 1; i < 9; i++) {   // 0 is transparent, it stays
-      colorLUT[i].r = (uint8_t)((colorLUT[i].r * lutBri) / 255);
-      colorLUT[i].g = (uint8_t)((colorLUT[i].g * lutBri) / 255);
-      colorLUT[i].b = (uint8_t)((colorLUT[i].b * lutBri) / 255);
-    }
-  }
 
   // --- Clear the 32x32 buffer using PPA fill ---
   ppa_fill_oper_config_t fill_config = {};

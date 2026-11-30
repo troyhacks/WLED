@@ -1893,6 +1893,12 @@ int BusManager::add(BusConfig &bc) {
   } else {
     busses[numBusses] = new BusPwm(bc);
   }
+  // WLEDMM: the 2D matrix is drawn by the first bus, so the first bus
+  // decides whether the colour it is given is scaled on the way in.  A bus that
+  // scales the colour itself - a panel whose brightness is the lit time - must
+  // be given it unscaled, or the brightness is applied twice and the slider
+  // cannot dim anything.
+  if (numBusses == 0) g_busScalesColour = busses[0]->scalesColour();
   return numBusses++;
 }
 

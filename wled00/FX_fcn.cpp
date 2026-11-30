@@ -953,6 +953,9 @@ static void xyFromBlock(uint16_t &x,uint16_t &y, uint16_t i, uint16_t vW, uint16
 
 }
 
+// WLEDMM: the bus that draws the 2D matrix scales the colour itself.
+bool g_busScalesColour = false;
+
 void IRAM_ATTR_YN __attribute__((hot)) Segment::setPixelColor(uint32_t i, uint32_t col) //WLEDMM: IRAM_ATTR conditionally
 {
   if (!isActive()) return; // not active
