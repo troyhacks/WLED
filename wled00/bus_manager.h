@@ -104,6 +104,11 @@ struct BusConfig {
   uint8_t hubDepth;
   uint8_t hubPeriph;
   uint8_t hubLead;
+  // hubBlank is the blanking margin, in words: how long the enable stays off
+  // around the latch and around the move of the address.  hubBlend is the
+  // transition bit: how many of the low planes get a shorter window.
+  uint8_t hubBlank;
+  uint8_t hubBlend;
   // hubOffset is the step between the address on the wire and the row it
   // names: -1 for a panel whose rows sit one round from its address (the
   // picture comes out a row out without it), 0 for the usual one.
@@ -114,6 +119,7 @@ struct BusConfig {
     count = len; start = pstart; colorOrder = pcolorOrder; reversed = rev; skipAmount = skip; autoWhite = aw; frequency = clock_kHz;
     outputs = art_o; leds_per_output = art_l; fps_limit = art_f;
     hubWidth = 0; hubScan = 0; hubDepth = 0; hubPeriph = 2; hubLead = 1; hubOffset = 0;
+    hubBlank = 0; hubBlend = 0;
     uint8_t nPins = 1;                                                                 // default = only one pin (clockless LEDs like WS281x)
     if ((type >= TYPE_NET_ARTNET_RGB) && (type <= TYPE_NET_E131_RGBW)) nPins = 4;     // virtual network bus. 4 "pins" store IP address
     if (type == TYPE_PARLIO_RGB || TYPE_PARLIO_RGBW) nPins = WLED_BUS_MAX_PINS;     // Parallel IO needs the widest array - 16 pins on the ESP32-P4
@@ -211,6 +217,8 @@ class Bus {
     virtual uint8_t  getHubDepth() const { return 0; }
     virtual uint8_t  getHubPeriph() const { return 0; }
     virtual uint8_t  getHubLead() const { return 0; }
+    virtual uint8_t  getHubBlank() const { return 0; }
+    virtual uint8_t  getHubBlend() const { return 0; }
     // The step between the address on the wire and the row it names, for a
     // panel whose rows sit one round from its address (Hub75Bus.h).
     virtual int8_t   getHubOffset() const { return 0; }
@@ -662,6 +670,8 @@ class BusHub75 : public Bus {
     uint8_t  getHubDepth() const override { return _bitDepth; }
     uint8_t  getHubPeriph() const override { return _peripheral; }
     uint8_t  getHubLead() const override { return _lead; }
+    uint8_t  getHubBlank() const override { return _blank; }
+    uint8_t  getHubBlend() const override { return _blend; }
     int8_t   getHubOffset() const override { return _offset; }
 
     // the panel's state, for the log and the console
@@ -670,6 +680,9 @@ class BusHub75 : public Bus {
 
   private:
     void applyDefaults(uint8_t* pins);
+    // The geometry the encoder and the panel share: one place, so the frame the
+    // panel allocates and the frame the encoder writes are the same one.
+    hub75::Hub75Geometry geometry(uint8_t brightness) const;
 
     uint8_t* _rgb = nullptr;          // the picture: three bytes per LED, in the order the panel's lines take them
     uint8_t* _remapped = nullptr;      // the same picture in the panel's own order, for the remap-at-output path
@@ -680,6 +693,8 @@ class BusHub75 : public Bus {
     uint8_t  _bitDepth = 6;
     uint8_t  _peripheral = 2;          // 0 = LCD_CAM, 1 = PARLIO, 2 = automatic
     uint8_t  _lead = 1;                // 1 = the address leads the data, 0 = it lags the data by a row
+    uint8_t  _blank = 4;               // the blanking margin, in words
+    uint8_t  _blend = 0;               // the transition bit: how many low planes get a shorter window
     int8_t   _offset = 0;              // the step between the address and the row it names: -1 for a panel whose rows are one round
     uint8_t  _colorOrder = COL_ORDER_RGB;
     uint8_t  _pins[HUB75_PIN_COUNT] = { 255 };

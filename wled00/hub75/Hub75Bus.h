@@ -116,6 +116,33 @@ struct Hub75Geometry {
     /// addressed to the row before it (Hub75Encode.h).
     int8_t addressOffset = 0;
 
+    /// The blanking margin, in words: how many clocks the output enable stays
+    /// off around the latch and around the move of the row address.
+    ///
+    /// Two things have to be true at the latch: the address has to have
+    /// settled, and the enable has to be off, or the panel shows the row
+    /// change as a bright line.  The old driver called this `latch_blanking`
+    /// and spent four to eight clocks on it - four below ten MHz, eight
+    /// above, which is the panel's own timing and not the picture's.
+    ///
+    /// The margin costs words of the lit window, not words of the frame: the
+    /// frame's size does not move with it.
+    uint8_t blankWords = 4;
+
+    /// How many of the low planes get a shorter window than the others.
+    ///
+    /// A plane's window is how long the row is lit while that plane's bits are
+    /// shown.  The old driver gives every plane the same window and scales the
+    /// low ones down (its `lsbMsbTransitionBit`), so a pixel's brightness
+    /// follows its bits: the planes above the transition carry their full
+    /// weight and the ones below are scaled.
+    ///
+    /// **Zero - the old driver's default - is the brightest**: every plane
+    /// lights the row for the whole window.  The deepest setting
+    /// (`bitDepth - 1`) is the smoothest: every plane carries its own binary
+    /// weight, and the panel is a third as bright.
+    uint8_t transitionBit = 5;
+
     /// Address steps one plane walks: the panel's scanRate, so a 1/16 panel steps 16 addresses whatever its height.
     uint16_t scanRows() const { return scanRate; }
 
@@ -147,14 +174,20 @@ struct Hub75Geometry {
     /// Words one (plane, row) group holds on the wire: the shift words plus the hold words. A wide row needs no hold words, so the pass is the row.
     size_t passWords() const { return rowWords() + holdWords(); }
 
-    /// Words one (plane, row) group holds on the wire: the pass, plus the window the classic order needs after the latch (Hub75Encode.h). The lagging order lights the row inside the pass, so it adds nothing.
-    size_t groupWords() const {
-        return addressLeadsData ? (rowWords() + passWords()) : passWords();
-    }
+    /// Words one (plane, row) group holds on the wire: the row's words, with
+    /// the lit window inside them (Hub75Encode.h).
+    ///
+    /// The window is inside the row's words, so a row is lit while its own
+    /// data is clocked in - the old driver's way.  The row therefore shows the
+    /// plane before it while it is lit, which is a sixth of a frame behind and
+    /// invisible, except for the frame's very first group: that one shows the
+    /// row that was latched before the frame, and the encoder gives it no
+    /// window at all.
+    size_t groupWords() const { return passWords(); }
 
-    /// Slots one encoded frame occupies, each plane stored once since storing plane p 2^p times costs 258,048 bytes at 6 bits on a 64x64 panel against 24,576; each group is `groupWords()` wide, and the frame ends with the group that blanks row 0 (Hub75Encode.h).
+    /// Slots one encoded frame occupies, each plane stored once since storing plane p 2^p times costs 258,048 bytes at 6 bits on a 64x64 panel against 24,576; each group is `groupWords()` wide, and the frame ends with the last group (Hub75Encode.h).
     size_t frameSlots() const {
-        return static_cast<size_t>(bitDepth) * scanRows() * groupWords() + rowWords();
+        return static_cast<size_t>(bitDepth) * scanRows() * groupWords();
     }
 
     /// Bytes one encoded frame occupies: the one home for the size, which the platform asks for rather than recomputing.

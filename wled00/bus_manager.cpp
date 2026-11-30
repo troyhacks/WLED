@@ -1540,6 +1540,8 @@ BusHub75::BusHub75(BusConfig &bc, const ColorOrderMap &com)
   _peripheral = bc.hubPeriph;
   _lead = bc.hubLead ? 1 : 0;
   _offset = bc.hubOffset;
+  _blank = bc.hubBlank;
+  _blend = bc.hubBlend;
   _colorOrder = bc.colorOrder & 0x0F;
 #ifdef WLEDMM_REMAP_AT_OUTPUT
   _remapAtOutput = true;
@@ -1595,13 +1597,7 @@ BusHub75::BusHub75(BusConfig &bc, const ColorOrderMap &com)
 
   // The geometry: the panel's own scan rate is not derivable from its size,
   // and the bit depth is what the picture's planes cost.
-  hub75::Hub75Geometry geo;
-  geo.width = _panelWidth;
-  geo.height = _panelHeight;
-  geo.scanRate = _scanRate;
-  geo.bitDepth = _bitDepth;
-  geo.addressLeadsData = _lead != 0;
-  geo.addressOffset = _offset;
+  hub75::Hub75Geometry geo = geometry(255);
   if (!geo.valid()) {
     snprintf(_status, sizeof(_status), "%ux%u does not divide into 1/%u scan row pairs",
              _panelWidth, _panelHeight, _scanRate);
@@ -1659,6 +1655,22 @@ BusHub75::BusHub75(BusConfig &bc, const ColorOrderMap &com)
            _lead ? "leading" : "lagging",
            _offset ? (_offset < 0 ? ", rows one round" : ", rows one round the other way") : "");
   USER_PRINTF("[BusHub75] %s, %u LEDs, %u bytes of picture\n", _status, _len, _rgbLen);
+}
+
+// The geometry the encoder and the panel share: one place, so the frame the
+// panel allocates and the frame the encoder writes are the same one.
+hub75::Hub75Geometry BusHub75::geometry(uint8_t brightness) const {
+  hub75::Hub75Geometry geo;
+  geo.width = _panelWidth;
+  geo.height = _panelHeight;
+  geo.scanRate = _scanRate;
+  geo.bitDepth = _bitDepth;
+  geo.addressLeadsData = _lead != 0;
+  geo.addressOffset = _offset;
+  geo.blankWords = _blank;
+  geo.transitionBit = _blend;
+  geo.brightness = brightness;
+  return geo;
 }
 
 // Fill in the chip's default wiring when the user left the lines unset.
@@ -1760,15 +1772,14 @@ void BusHub75::show() {
     src = _remapped;
   }
 
-  hub75::Hub75Geometry geo;
-  geo.width = _panelWidth;
-  geo.height = _panelHeight;
-  geo.scanRate = _scanRate;
-  geo.bitDepth = _bitDepth;
-  geo.addressLeadsData = _lead != 0;
-  geo.addressOffset = _offset;
-  geo.brightness = _bri;   // the panel's brightness is the planes' lit time
+  hub75::Hub75Geometry geo = geometry(_bri);   // the panel's brightness is the planes' lit time
   hub75::hub75Encode(src, hub75::buffer(_handle), geo);
+  // The frame is written into the panel's own buffer, which is cached, and the
+  // peripheral's DMA reads the memory: the frame has to be written back before
+  // the peripheral can see it.  PARLIO loops the buffer and never flushes it
+  // itself, so without this the panel would show the frame as it was when the
+  // loop started.
+  hub75::syncFrame(_handle);
   _dirty = false;
 }
 

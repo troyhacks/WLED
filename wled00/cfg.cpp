@@ -207,6 +207,7 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
       // The step between the address on the wire and the row it names: -1 for
       // a panel whose rows sit one round from its address.
       int8_t hubOffset = 0;
+      uint8_t hubBlank = 0, hubBlend = 0;
       JsonObject hub = elm["hub75"];
       if (!hub.isNull()) {
         hubWidth = hub["w"] | 0;
@@ -217,16 +218,20 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
         // timing), 0 = it lags the data by a row (MoonLight's, the cheaper one).
         hubLead = hub["lead"] | 1;
         hubOffset = hub["offset"] | 0;
+        hubBlank = hub["blank"] | 4;
+        hubBlend = hub["blend"] | 5;
       }
       if (fromFS) {
         BusConfig bc = BusConfig(ledType, pins, start, length, colorOrder, reversed, skipFirst, AWmode, freqkHz, outputs, leds_per_output, fps_limit);
         bc.hubWidth = hubWidth; bc.hubScan = hubScan; bc.hubDepth = hubDepth; bc.hubPeriph = hubPeriph; bc.hubLead = hubLead; bc.hubOffset = hubOffset;
+        bc.hubBlank = hubBlank; bc.hubBlend = hubBlend;
         mem += BusManager::memUsage(bc);
         if (mem <= MAX_LED_MEMORY) if (busses.add(bc) == -1) break;  // finalization will be done in WLED::beginStrip()
       } else {
         if (busConfigs[s] != nullptr) delete busConfigs[s];
         busConfigs[s] = new BusConfig(ledType, pins, start, length, colorOrder, reversed, skipFirst, AWmode, freqkHz, outputs, leds_per_output, fps_limit);
         busConfigs[s]->hubWidth = hubWidth; busConfigs[s]->hubScan = hubScan; busConfigs[s]->hubDepth = hubDepth; busConfigs[s]->hubPeriph = hubPeriph; busConfigs[s]->hubLead = hubLead; busConfigs[s]->hubOffset = hubOffset;
+        busConfigs[s]->hubBlank = hubBlank; busConfigs[s]->hubBlend = hubBlend;
         busesChanged = true;
       }
       s++;
@@ -843,6 +848,8 @@ void serializeConfig() {
       hub["periph"] = bus->getHubPeriph();
       hub["lead"] = bus->getHubLead();
       hub["offset"] = bus->getHubOffset();
+      hub["blank"] = bus->getHubBlank();
+      hub["blend"] = bus->getHubBlend();
     }
   }
 

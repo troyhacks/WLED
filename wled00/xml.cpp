@@ -498,12 +498,16 @@ void getSettingsJS(AsyncWebServerRequest* request, byte subPage, char* dest) //W
         char he[4] = "HE"; he[2] = 48+s; he[3] = 0; //HUB75 peripheral
         char hf[4] = "HF"; hf[2] = 48+s; hf[3] = 0; //HUB75 address timing
         char hg[4] = "HG"; hg[2] = 48+s; hg[3] = 0; //HUB75 address offset
+        char hh[4] = "HH"; hh[2] = 48+s; hh[3] = 0; //HUB75 blanking margin
+        char hi[4] = "HI"; hi[2] = 48+s; hi[3] = 0; //HUB75 transition bit
         sappend('v',hb,bus->getHubWidth());
         sappend('v',hc,bus->getHubScan());
         sappend('v',hd,bus->getHubDepth());
         sappend('v',he,bus->getHubPeriph());
         sappend('c',hf,bus->getHubLead());
         sappend('v',hg,bus->getHubOffset());
+        sappend('v',hh,bus->getHubBlank());
+        sappend('v',hi,bus->getHubBlend());
         // WLEDMM the panel's own readings: the refresh the scan actually
         // reaches, and the line the bus drew its status on.  A panel that
         // flickers is asked for this number; below 100 Hz the picture tears.

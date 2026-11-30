@@ -67,6 +67,17 @@ bool start(Hub75Handle& handle);
 /// The frame buffer the encoder writes the next frame into, or null when no panel is open.
 uint8_t* buffer(Hub75Handle& handle);
 
+/// Write the frame buffer back to memory, so the peripheral's DMA reads what
+/// the encoder wrote.
+///
+/// The bus writes the frame into the panel's own buffer, which is internal
+/// memory: cached, and the DMA reads the memory, not the cache.  The LCD_CAM's
+/// driver flushes the buffer itself, once per transaction; PARLIO loops the
+/// same buffer and never flushes it again, so without this the panel would
+/// show the frame as it was when the loop started - a picture that never
+/// changes.
+void syncFrame(Hub75Handle& handle);
+
 /// The measured refresh rate in Hz, averaged over a second.
 uint16_t refreshHz(const Hub75Handle& handle);
 

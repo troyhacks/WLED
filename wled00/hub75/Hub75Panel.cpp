@@ -70,6 +70,7 @@
 #endif
 #include "esp_rom_gpio.h"
 #include "esp_heap_caps.h"
+#include "esp_cache.h"     // esp_cache_msync: the frame is cached, the DMA reads the memory
 #include "esp_timer.h"
 #include "esp_attr.h"
 #include "driver/gpio.h"
@@ -306,8 +307,14 @@ bool init(Hub75Handle& handle, Backend backend, const Pins& pins, const Hub75Geo
         cfg.output_clk_freq_hz = kPclkHz;
         cfg.trans_queue_depth = 1;
         cfg.max_transfer_size = frameBytesPre;
-        // The edge the panel's chips sample on: rising for most, falling for some, and the wrong one puts every pixel one column over.
-        cfg.shift_edge = pins.clkFalling ? PARLIO_SHIFT_EDGE_NEG : PARLIO_SHIFT_EDGE_POS;
+        // The edge the data goes out on, and it is the opposite of the edge the
+        // panel's chips sample on: the address, the latch and the enable all
+        // ride the bus, so they have to be settled before the chip takes them.
+        // Shifting the data out on the sampling edge leaves them all metastable
+        // there, and the panel shows the row change as a bright line.
+        // Espressif's own HUB75 example shifts on the falling edge for the same
+        // reason.
+        cfg.shift_edge = pins.clkFalling ? PARLIO_SHIFT_EDGE_POS : PARLIO_SHIFT_EDGE_NEG;
         if (parlio_new_tx_unit(&cfg, &st->parlio) != ESP_OK) {
             g_lastError = "could not claim the PARLIO unit: is another driver using it?";
             destroyState(st);
@@ -367,7 +374,12 @@ bool init(Hub75Handle& handle, Backend backend, const Pins& pins, const Hub75Geo
     ioCfg.lcd_cmd_bits = 0;     // LCD_CAM: tx_color(-1) skips the command phase entirely
     ioCfg.lcd_param_bits = 0;
     ioCfg.flags.pclk_idle_low = 1;
-    // Same edge choice as the Parlio branch: the display "writes" (samples) on the falling edge when set.
+    // Same edge choice as the Parlio branch: the display "writes" (samples) on
+    // the falling edge when set.  Unlike Parlio, the i80 bus puts that edge in
+    // the middle of the pixel clock - the peripheral registers the data at the
+    // cycle's edge and strobes the write half a clock later - so the address,
+    // the latch and the enable have half a clock of margin whichever edge the
+    // panel samples on.
     ioCfg.flags.pclk_active_neg = pins.clkFalling ? 1 : 0;
     if (esp_lcd_new_panel_io_i80(st->bus, &ioCfg, &st->io) != ESP_OK) {
         g_lastError = "could not configure the LCD device";
@@ -382,7 +394,11 @@ bool init(Hub75Handle& handle, Backend backend, const Pins& pins, const Hub75Geo
     }
 
     // Internal transfer-capable memory and only that: @xref{the-frame-must-be-internal-memory|why external fails at this clock}. A single panel at this depth is a few tens of kilobytes and four are a few times that, both internal-sized.
-    st->frame = static_cast<uint8_t*>(heap_caps_calloc(frameBytesPre, 1, MALLOC_CAP_DMA));
+    // MALLOC_CAP_DMA alone would let the allocator put the frame in PSRAM on a
+    // chip that has it, and a frame that crosses the PSRAM bus at this clock
+    // starves the peripheral's FIFO: the bus carries whatever the FIFO held
+    // when it ran dry, and the panel shows that as bright lines.
+    st->frame = static_cast<uint8_t*>(heap_caps_calloc(frameBytesPre, 1, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
     if (!st->frame) {
         g_lastError = "the panel frame does not fit in memory: lower the bit depth";
         destroyState(st);
@@ -397,6 +413,15 @@ bool init(Hub75Handle& handle, Backend backend, const Pins& pins, const Hub75Geo
 
 uint8_t* buffer(Hub75Handle& handle) {
     return handle.impl ? static_cast<PanelState*>(handle.impl)->frame : nullptr;
+}
+
+void syncFrame(Hub75Handle& handle) {
+    auto* st = static_cast<PanelState*>(handle.impl);
+    if (!st || !st->frame) return;
+    // The frame lives in internal memory, which is cached, and the DMA reads
+    // the memory: what the encoder wrote has to be written back before the
+    // peripheral can see it.
+    esp_cache_msync(st->frame, st->frameBytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
 }
 
 bool start(Hub75Handle& handle) {
@@ -437,6 +462,15 @@ uint16_t refreshHz(const Hub75Handle& handle) {
     // touches: the counters are atomic, the rest is the panel's own.
     auto* st = static_cast<PanelState*>(const_cast<void*>(handle.impl));
     if (!st || !st->running.load(std::memory_order_acquire)) return 0;
+    // PARLIO's loop transmission raises neither event the driver could count:
+    // its EOF condition is set so that it never matches, so the scan is never
+    // "done" and the buffer is never switched.  The frame is scanned over and
+    // over with nothing to mark it, so the refresh is worked out from the
+    // clock and the frame's length instead.
+    if (st->backend == Backend::Parlio && st->frameBytes) {
+        const size_t slots = st->frameBytes / 2;   // one word per pixel clock
+        return static_cast<uint16_t>(kPclkHz / (slots ? slots : 1));
+    }
     // Averaged over a ~1 s window, recomputed on read. Cheap enough for a 1 Hz status poll, and it keeps the ISR down to one increment.
     const uint32_t now = static_cast<uint32_t>(esp_timer_get_time());
     const uint32_t elapsed = now - st->windowStartUs;

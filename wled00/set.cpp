@@ -142,6 +142,8 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
       char he[4] = "HE"; he[2] = 48+s; he[3] = 0; //HUB75 peripheral
       char hf[4] = "HF"; hf[2] = 48+s; hf[3] = 0; //HUB75 address timing: the address leads the data
       char hg[4] = "HG"; hg[2] = 48+s; hg[3] = 0; //HUB75 address offset: the step between the address and the row it names
+      char hh[4] = "HH"; hh[2] = 48+s; hh[3] = 0; //HUB75 blanking margin, in words
+      char hi[4] = "HI"; hi[2] = 48+s; hi[3] = 0; //HUB75 transition bit: how many low planes get a shorter window
       // WLEDMM the type says whether this bus is there: a HUB75 panel's lines
       // have their own fields, so the plain pin fields are not the marker.
       if (!request->hasArg(lt)) {
@@ -223,6 +225,12 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
       // panel whose rows sit one round from its address.  A page without the
       // field means no step.
       busConfigs[s]->hubOffset = request->hasArg(hg) ? request->arg(hg).toInt() : 0;
+      // The blanking margin: the words the enable stays off around the latch
+      // and around the move of the address.  Zero means the driver's default.
+      busConfigs[s]->hubBlank = request->hasArg(hh) ? request->arg(hh).toInt() : 0;
+      // The transition bit: how many of the low planes get a shorter window.
+      // Zero is the brightest, the deepest setting the smoothest.
+      busConfigs[s]->hubBlend = request->hasArg(hi) ? request->arg(hi).toInt() : 0;
       busesChanged = true;
     }
     //doInitBusses = busesChanged; // we will do that below to ensure all input data is processed
@@ -799,6 +807,29 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
         pO[l] = 'W'; p.width       = request->arg(pO).toInt();
         pO[l] = 'H'; p.height      = request->arg(pO).toInt();
         strip.panel.push_back(p);
+      }
+      // WLEDMM the HUB75 panel's size belongs to the bus, not to this page:
+      // the panel's width and the LED count are the bus's own settings (the
+      // HB and LC fields of the LED settings page) and the PxxW/PxxH fields
+      // below are not posted for it.  So the panel list comes out empty or
+      // with the wrong size, and setUpMatrix() tears the matrix down ("2D
+      // Bounds error"): the panel lights nothing and the count reads zero.
+      //
+      // So the panel takes its size from the bus that drives it.
+      for (uint8_t b = 0; b < busses.getNumBusses(); b++) {
+        Bus* bus = busses.getBus(b);
+        if (!bus || bus->getType() != TYPE_HUB75 || !bus->isOk()) continue;
+        const uint16_t w = bus->getHubWidth();
+        const uint32_t len = bus->getLength();
+        if (!w || len < w || (len % w)) continue;   // the bus's own check already says so
+        if (strip.panel.empty()) {
+          WS2812FX::Panel p;
+          strip.panel.push_back(p);
+          strip.panels = 1;
+        }
+        strip.panel[0].width  = w;
+        strip.panel[0].height = len / w;
+        break;
       }
       bakeMap = true;
       strip.setUpMatrix(); // will check limits

@@ -831,6 +831,29 @@ void background_loop_blocking(void* pvParameters) {
 
     if (loadLedmap) {
       if (strip.isMatrix && !strip.deserializeMap(loadedLedmap)) strip.setUpMatrix();
+      // WLEDMM the HUB75 panel's size belongs to the bus, and the LED map's
+      // file carries a size of its own: if the two disagree the matrix comes
+      // out the wrong size, the segment's length goes to zero and the panel
+      // lights nothing.  So the panel's size is taken from the bus that
+      // drives it, after the map has been loaded.
+      if (strip.isMatrix) {
+        for (uint8_t b = 0; b < busses.getNumBusses(); b++) {
+          Bus* bus = busses.getBus(b);
+          if (!bus || bus->getType() != TYPE_HUB75 || !bus->isOk()) continue;
+          const uint16_t w = bus->getHubWidth();
+          const uint32_t len = bus->getLength();
+          if (!w || len < w || (len % w)) continue;   // the bus's own check says so
+          if (strip.panel.empty()) {
+            WS2812FX::Panel p;
+            strip.panel.push_back(p);
+            strip.panels = 1;
+          }
+          strip.panel[0].width  = w;
+          strip.panel[0].height = len / w;
+          strip.setUpMatrix();
+          break;
+        }
+      }
       // strip.enumerateLedmaps(); //WLEDMM TroyHacks: Removed in favor of cache maps.
       loadLedmap = false;
     }
