@@ -387,8 +387,9 @@ extern bool g_busScalesColour;
 #define FX_MODE_TRACKER                239
 #define FX_MODE_PHRASE_MOVER           240
 #define FX_MODE_BEAT_SWEEP              241
+#define FX_MODE_PATHTEST                242 // WLEDMM: the diagnostic that shows which writer reached the panel
 
-#define MODE_COUNT                     242
+#define MODE_COUNT                     243
 
 typedef enum mapping1D2D {
   M12_Pixels = 0,

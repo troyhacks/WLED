@@ -13653,6 +13653,180 @@ uint16_t IRAM_ATTR mode_AkemiPPA() {
 } // mode_AkemiPPA
 static const char _data_FX_MODE_AKEMIPPA[] PROGMEM = "Akemi PPA ☾🐺@Speed,Intensity,,,,GEQ Overlay;Face,Arms,Eyes;;2f;pal=11,c1=1";
 
+/*
+  Path Test - the diagnostic that shows which writer reached the panel.
+
+  The question this answers: does the panel show the colours the effect drew?
+
+  The pixel path hands its colours to the bus, and the bus corrects them on the
+  way in (the colour balance, and whatever else its write path does).  The
+  accelerated effects write the bus's picture themselves - the PPA copies and
+  pastes - so they get none of it, and the picture they leave behind is the
+  picture the panel shows.
+
+  The matrix is split into four horizontal bands, and each band is the same
+  pattern drawn by a different writer:
+
+    first band     through the bus's write path (the pixel path's writer) -
+                   the reference, corrected as the source and the bus correct
+    second band    computed here and written straight into the bus's picture
+                   - what the accelerated effects do, and uncorrected
+    third band     the colours asked of WLED (the palette), written straight
+                   in - what the particle system does
+    fourth band    written straight in and then corrected over the whole row
+                   at once - what the accelerated effects should do
+
+  The bands carry the same pattern in the same places, so the panel shows them
+  the same - unless the writer matters.  The first and the fourth band are the
+  ones that should look alike: they are the same colours, corrected the same
+  way.
+
+  The first slider picks the writer: 0 = the four bands, 1 to 4 = that one
+  writer over the whole picture.  The second picks the pattern.  The
+  checkmarks add markers to it, for the things a gradient cannot show: a
+  shift, a stride, a stale picture, a level.
+*/
+static void pathTestColour(uint8_t pattern, uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint8_t* rgb) {
+  const uint16_t xmax = (w > 1) ? w - 1 : 1;
+  const uint16_t ymax = (h > 1) ? h - 1 : 1;
+  switch (pattern) {
+    case 1: {   // the grey ramp: the same value in all three channels
+      const uint8_t v = (uint8_t)((uint32_t)x * 255 / xmax);
+      rgb[0] = rgb[1] = rgb[2] = v;
+      break;
+    }
+    case 2: {   // the checkerboard: a pixel off by one is obvious
+      const uint8_t v = ((x + y) & 1) ? 255 : 0;
+      rgb[0] = rgb[1] = rgb[2] = v;
+      break;
+    }
+    case 3: {   // the primaries in thirds: a channel swap is unmistakable
+      const uint16_t t = (uint16_t)((uint32_t)x * 3 / w);
+      rgb[0] = rgb[1] = rgb[2] = 0;
+      if (t == 0) rgb[0] = 255; else if (t == 1) rgb[1] = 255; else rgb[2] = 255;
+      break;
+    }
+    case 4: {   // white: the top end, and the panel's brightness
+      rgb[0] = rgb[1] = rgb[2] = 255;
+      break;
+    }
+    case 5: {   // the four quadrants, each a colour of its own
+      // The panel shows the picture's quadrants in the order the wiring puts
+      // them, so a photograph of this says exactly how the panel maps it.
+      const uint16_t qx = (uint16_t)((uint32_t)x * 2 / w);
+      const uint16_t qy = (uint16_t)((uint32_t)y * 2 / h);
+      rgb[0] = rgb[1] = rgb[2] = 0;
+      switch ((uint8_t)(qy * 2 + qx)) {
+        case 0: rgb[0] = 255; break;                 // the top left is red
+        case 1: rgb[1] = 255; break;                 // the top right is green
+        case 2: rgb[2] = 255; break;                 // the bottom left is blue
+        default: rgb[0] = rgb[1] = rgb[2] = 255; break;  // the bottom right is white
+      }
+      break;
+    }
+    default: {  // the RGB gradient: red along x, green down, blue their average
+      rgb[0] = (uint8_t)((uint32_t)x * 255 / xmax);
+      rgb[1] = (uint8_t)((uint32_t)y * 255 / ymax);
+      rgb[2] = (uint8_t)(((uint16_t)rgb[0] + rgb[1]) / 2);
+      break;
+    }
+  }
+}
+
+uint16_t mode_PATHTEST(void) {
+  if (!strip.isMatrix) return mode_static();
+
+  const uint16_t w = SEGMENT.virtualWidth();
+  const uint16_t h = SEGMENT.virtualHeight();
+  if (!w || !h) return mode_static();
+
+  Bus* bus = busses.getBus(0);
+  if (!bus || !bus->isOk()) return mode_static();
+  byte* pic = bus->getPixelData();
+  if (!pic) return mode_static();
+
+  // The picture the bus really has: the matrix's width, and as many rows as
+  // the LEDs fill (the matrix can be bigger than the LED count).
+  const ppa_bus_picture_t p = ppaBusPicture(bus, Segment::maxWidth, w, h);
+  const uint16_t dw = (w < p.dw) ? w : p.dw;
+  const uint16_t dh = (h < p.dh) ? h : p.dh;
+  if (!dw || !dh) return mode_static();
+
+  const uint8_t writer  = SEGMENT.speed;   // 0 = the four bands
+  const uint8_t pattern = SEGMENT.intensity; // 0 = the RGB gradient
+  const uint16_t bands  = writer ? 1 : 4;
+  const uint32_t bstart = bus->getStart();
+  const uint32_t picLen = bus->getPixelDataSize();
+
+  bus->markPixelDataChanged();   // we write the picture ourselves
+
+  for (uint16_t band = 0; band < bands; band++) {
+    const uint16_t y0 = (uint16_t)((uint32_t)band * dh / bands);
+    const uint16_t y1 = (uint16_t)((uint32_t)(band + 1) * dh / bands);
+    const uint8_t path = writer ? writer : (uint8_t)(band + 1);
+    const uint16_t bh  = y1 - y0;
+    if (!bh) continue;
+
+    for (uint16_t y = y0; y < y1; y++) {
+      const uint16_t by = y - y0;   // the band's own row
+      for (uint16_t x = 0; x < dw; x++) {
+        uint8_t rgb[3];
+        pathTestColour(pattern, x, by, dw, bh, rgb);
+
+        if (path == 3) {
+          // The colours asked of WLED: the palette, as it is authored.  The
+          // palette is in the scale the panel wants already, so this band is
+          // the one that is offset: the others are corrected, this one is not.
+          const uint8_t idx = (uint8_t)(((uint32_t)x * 255 / (dw > 1 ? dw - 1 : 1)
+                                       + (uint32_t)by * 255 / (bh > 1 ? bh - 1 : 1)) / 2);
+          const uint32_t c = SEGMENT.color_from_palette(idx, false, PALETTE_SOLID_WRAP, 0);
+          rgb[0] = R(c); rgb[1] = G(c); rgb[2] = B(c);
+        }
+
+        // The markers, on top of the pattern.
+        if (SEGMENT.check1 && x == 0 && by == 0) {   // the corner: a shift or a stride
+          rgb[0] = rgb[1] = rgb[2] = 255;
+        }
+        if (SEGMENT.check2) {                        // the walker: a stale picture
+          const uint16_t mx = (uint16_t)((uint32_t)(strip.now >> 3) % dw);
+          if (x == mx && by == bh / 2) rgb[0] = rgb[1] = rgb[2] = 255;
+        }
+        if (SEGMENT.check3 && by == bh - 1) {         // the fine ramp: the level
+          const uint8_t v = (uint8_t)((uint32_t)x * 255 / (dw > 1 ? dw - 1 : 1));
+          rgb[0] = rgb[1] = rgb[2] = v;
+        }
+
+        // The global LED index, and the same place in the bus's picture.
+        const uint32_t gidx = (uint32_t)(SEGMENT.startY + y) * p.w + (SEGMENT.start + x);
+        const uint32_t bidx = gidx - bstart;
+        if (bidx * 3 + 2 >= picLen) continue;
+
+        if (path == 1) {
+          // The bus's write path: the colour source applies the gamma (as it
+          // does for a colour of the segment's) and the bus applies the
+          // colour balance.  This band is the reference.
+          busses.setPixelColor(gidx, gamma32(RGBW32(rgb[0], rgb[1], rgb[2], 0)));
+        } else {
+          // Straight into the bus's picture: what the accelerated effects do.
+          uint8_t* d = &pic[bidx * 3];
+          d[0] = rgb[0]; d[1] = rgb[1]; d[2] = rgb[2];
+        }
+      }
+      if (path == 4) {
+        // The correction the write path applies to a pixel, over the whole
+        // row at once: the colour source's gamma (these colours are raw, so
+        // they have not had it) and the bus's colour balance.  This is what
+        // the accelerated effects need, and this band is the one that should
+        // look like the first band.
+        const uint32_t rowStart = (uint32_t)(SEGMENT.startY + y) * p.w + SEGMENT.start - bstart;
+        bus->correctPictureRegion(rowStart, dw, Bus::CORR_SOURCE);
+      }
+    }
+  }
+  return FRAMETIME;
+}
+static const char _data_FX_MODE_PATHTEST[] PROGMEM = "Path Test@Writer,Pattern,,,Corner,Walker,Fine Ramp;!,,;!;2f;sx=255,ix=128,c1=0,c2=0";
+
 #ifndef WLED_DISABLE_PARTICLESYSTEM2D
 /*
   Particle System Vortex
@@ -17309,6 +17483,7 @@ void WS2812FX::setupEffectData() {
   addEffect(FX_MODE_BEAT_SWEEP, &mode_beat_sweep, _data_FX_MODE_BEAT_SWEEP); // beats + audio: a sweep across the bar, over the spectrum
   addEffect(FX_MODE_DJLIGHT_CIRCLES, &mode_DJLight_Circles, _data_FX_MODE_DJLIGHT_CIRCLES); // audio
   addEffect(FX_MODE_AKEMIPPA, &mode_AkemiPPA, _data_FX_MODE_AKEMIPPA); // audio
+  addEffect(FX_MODE_PATHTEST, &mode_PATHTEST, _data_FX_MODE_PATHTEST); // the diagnostic: which writer reached the panel
   addEffect(FX_MODE_RTA_METER, &mode_RTAMeter, _data_FX_MODE_RTA_METER); // audio: the analyser view
   #endif
 

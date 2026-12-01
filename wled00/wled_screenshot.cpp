@@ -211,6 +211,59 @@ static bool grabHdmPicture(uint8_t* rgb, uint16_t w, uint16_t h) {
 }
 #endif
 
+// The picture the output driver is given: the bus's picture after the LED map
+// and the colour order, in the order the driver reads it.
+//
+// The driver takes the first byte of a pixel for its R line, so the picture
+// goes into the encoder's order the other way round.  This is the picture the
+// panel is given, which is not always the picture the live view shows: the
+// two are what tells them apart.
+static bool grabPanelPicture(uint8_t* rgb, uint16_t w, uint16_t h) {
+  Bus* bus = busses.getBus(0);
+  if (!bus || !bus->isOk()) return false;
+  const uint32_t need = (uint32_t)w * h;
+  if (bus->getLength() < need) return false;
+  uint8_t* p = bus->getPanelPicture();
+  if (!p) return false;
+
+  if (xSemaphoreTake(busMutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+    USER_PRINTLN("screenshot: the bus is busy");
+    return false;
+  }
+  for (uint32_t i = 0; i < need; i++) {
+    const uint8_t* s = &p[i * 3];
+    *rgb++ = s[2];   // B
+    *rgb++ = s[1];   // G
+    *rgb++ = s[0];   // R
+  }
+  xSemaphoreGive(busMutex);
+  return true;
+}
+
+// The panel's own output: the frame the peripheral is scanning, read back as
+// the panel's pixels.  This is what the panel shows, not what the picture
+// said - and the two compared tell the fault apart.
+static bool grabPanelOutput(uint8_t* rgb, uint16_t w, uint16_t h) {
+  Bus* bus = busses.getBus(0);
+  if (!bus || !bus->isOk()) return false;
+  if (xSemaphoreTake(busMutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+    USER_PRINTLN("screenshot: the bus is busy");
+    return false;
+  }
+  const bool ok = bus->decodePanelPicture(rgb, w, h);
+  // The decoder writes the picture in the order the pixels are read, and the
+  // JPEG encoder wants the other way round.
+  if (ok) {
+    for (uint32_t i = 0; i < (uint32_t)w * h; i++) {
+      uint8_t* p = rgb + (size_t)i * 3;
+      const uint8_t r = p[0], g = p[1], b = p[2];
+      p[0] = b; p[1] = g; p[2] = r;
+    }
+  }
+  xSemaphoreGive(busMutex);
+  return ok;
+}
+
 // THE RESPONSE.
 //
 // It streams the JPEG straight out of the buffer the encoder made - the
@@ -291,7 +344,9 @@ AsyncWebServerResponse* wledScreenshotResponse(uint8_t source, uint16_t& outW, u
   if (source == WLED_SHOT_HDMI) ok = grabHdmPicture(in, w, h);
   else
 #endif
-  ok = grabBusPicture(in, w, h);
+  if (source == WLED_SHOT_PANEL) ok = grabPanelPicture(in, w, h);
+  else if (source == WLED_SHOT_PANELOUT) ok = grabPanelOutput(in, w, h);
+  else ok = grabBusPicture(in, w, h);
   if (!ok) {
     free(in);
     shotLockGive();

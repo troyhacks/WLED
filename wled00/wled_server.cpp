@@ -193,6 +193,8 @@ void initServer()
     uint8_t source = WLED_SHOT_BUS;
     if (request->hasParam("src")) {
       if (request->getParam("src")->value().equalsIgnoreCase("hdmi")) source = WLED_SHOT_HDMI;
+      else if (request->getParam("src")->value().equalsIgnoreCase("panel")) source = WLED_SHOT_PANEL;
+      else if (request->getParam("src")->value().equalsIgnoreCase("panelout")) source = WLED_SHOT_PANELOUT;
     }
     uint16_t w = 0, h = 0;
     // The response owns the JPEG and frees it when the send is done, so the

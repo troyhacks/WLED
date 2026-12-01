@@ -23,8 +23,10 @@ class AsyncWebServerResponse;
 
 // WHERE THE PICTURE COMES FROM.
 enum WledShotSource : uint8_t {
-  WLED_SHOT_BUS  = 0,   // the LED bus buffer - the canvas at its native resolution
-  WLED_SHOT_HDMI = 1    // the HDMI framebuffer - what the monitor shows
+  WLED_SHOT_BUS   = 0,  // the LED bus buffer - the canvas at its native resolution
+  WLED_SHOT_HDMI  = 1,  // the HDMI framebuffer - what the monitor shows
+  WLED_SHOT_PANEL = 2,  // the picture the output driver is given - after the LED map
+  WLED_SHOT_PANELOUT = 3 // the panel's own output, decoded back from the frame
 };
 
 // The JPEG of the screen, as a response the web server can send.
