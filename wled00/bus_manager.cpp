@@ -1753,13 +1753,16 @@ void BusHub75::show() {
     uint32_t* map = strip.getCustomMappingTable();
     uint32_t mapSize = strip.getCustomMappingTableSize();
     // The color order rides along: the first byte goes to the R1 line.
+    // Each case says which of the panel's three lines takes which channel:
+    // the order names the panel's lines, so the R1 line takes the colour the
+    // order puts first.
     uint8_t rIdx = 0, gIdx = 1, bIdx = 2;
     switch (_colorOrder) {
-      case COL_ORDER_GRB: rIdx = 1; gIdx = 0; bIdx = 2; break;
-      case COL_ORDER_BRG: rIdx = 1; gIdx = 2; bIdx = 0; break;
-      case COL_ORDER_RBG: rIdx = 0; gIdx = 2; bIdx = 1; break;
-      case COL_ORDER_BGR: rIdx = 2; gIdx = 1; bIdx = 0; break;
-      case COL_ORDER_GBR: rIdx = 1; gIdx = 0; bIdx = 2; break;
+      case COL_ORDER_GRB: rIdx = 1; gIdx = 0; bIdx = 2; break;  // R1 green, G1 red,  B1 blue
+      case COL_ORDER_BRG: rIdx = 1; gIdx = 2; bIdx = 0; break;  // R1 blue,  G1 red,  B1 green
+      case COL_ORDER_RBG: rIdx = 0; gIdx = 2; bIdx = 1; break;  // R1 red,   G1 blue, B1 green
+      case COL_ORDER_BGR: rIdx = 2; gIdx = 1; bIdx = 0; break;  // R1 blue,  G1 green, B1 red
+      case COL_ORDER_GBR: rIdx = 2; gIdx = 0; bIdx = 1; break;  // R1 green, G1 blue,  B1 red
       default: break;  // RGB
     }
     for (uint32_t p = 0; p < _len; p++) {
@@ -1773,6 +1776,7 @@ void BusHub75::show() {
   }
 
   hub75::Hub75Geometry geo = geometry(_bri);   // the panel's brightness is the planes' lit time
+  const uint32_t t0 = micros();
   hub75::hub75Encode(src, hub75::buffer(_handle), geo);
   // The frame is written into the panel's own buffer, which is cached, and the
   // peripheral's DMA reads the memory: the frame has to be written back before
@@ -1780,6 +1784,21 @@ void BusHub75::show() {
   // itself, so without this the panel would show the frame as it was when the
   // loop started.
   hub75::syncFrame(_handle);
+  // The frame is written and flushed: the panel may scan it from its next
+  // frame boundary on.  Until then it keeps showing the frame before it, so
+  // the picture it shows is always a whole one.
+  hub75::frameReady(_handle);
+  // The panel scans the buffer while it is being rewritten.  How long the
+  // rewrite takes against how long the scan takes decides whether the panel
+  // ever catches up with the writer: if it does, the tail of the frame the
+  // panel is showing is still the frame before it.
+  static uint32_t frames = 0;
+  if (++frames >= 60) {
+    frames = 0;
+    const uint32_t enc = micros() - t0;
+    const uint16_t hz = hub75::refreshHz(_handle);
+    USER_PRINTF("[BusHub75] encode %u us, scan %u us (%u Hz), %u frames handed over\n", enc, hz ? 1000000U / hz : 0, hz, hub75::frameSwaps(_handle));
+  }
   _dirty = false;
 }
 

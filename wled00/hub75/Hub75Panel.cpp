@@ -41,11 +41,19 @@
     ///
     /// So it points at the write strobe, free since the command phase never asserts; the unused data lanes, which the layer also rejects unconnected, park on the strobe too, toggling with no panel line attached.
     ///
-    /// ## The frame must be internal memory
+    /// ## The frames are pixel data, so they live in external memory
     ///
-    /// The peripheral keeps clocking while the transfer engine lags on external reads, signals completion with descriptors it still owns, and every later mount fails; one chip's external region cannot transfer at all.
+    /// On the chips with a PPA - the P4, the P4 rev 3, the S31 - the external region is the 16-pin, DMA-capable one, and internal RAM is far too small for what a display carries.  The general notes about Espressif boards do not hold for those chips: the rule here follows the chip and the IDF, not the notes.
     ///
-    /// So a frame that does not fit internal memory is refused with the depth to lower: a panel that says why rather than one that scans torn.
+    /// So the frames are asked for in external memory first and internal memory is the fallback, and a frame that fits neither is refused with the depth to lower: a panel that says why rather than one that scans torn.
+    ///
+    /// ## One frame or two
+    ///
+    /// The encoder writes a frame in a few milliseconds and the panel scans one in well under one.  The scan therefore laps the write, and a single buffer holds two pictures at once: the rows the writer has reached and the rows it has not, the boundary walking up the panel as it goes.  The panel shows that mixture, and a picture that changes completely between frames shows most of the frame before it.
+    ///
+    /// So there are two frames.  The encoder writes the one the panel is not scanning, and the panel picks the finished one up at its next frame boundary, so the picture it shows is always a whole one.
+    ///
+    /// A backend that loops one payload - the PARLIO - cannot swap: the loop fixes the payload it repeats.  It keeps the one frame, and the mixture it cannot avoid.
 */
 
 #include "Hub75Panel.h"
@@ -108,6 +116,7 @@ void invertOe(gpio_num_t oe, int signal) {
 
 struct PanelState {
     Backend backend = Backend::LcdCam;
+    Hub75Geometry geo{};              // the geometry the frame was made for
 #if HUB75_LCDCAM
     esp_lcd_i80_bus_handle_t bus = nullptr;
     esp_lcd_panel_io_handle_t io = nullptr;
@@ -118,7 +127,15 @@ struct PanelState {
     parlio_tx_unit_handle_t parlio = nullptr;
 #endif
     uint8_t* frame = nullptr;
+    uint8_t* frameBack = nullptr;   // the frame the encoder writes, the one the peripheral is not scanning
+    bool     frameReady = false;    // the back frame is written and may be scanned
+    std::atomic<uint32_t> swaps{0}; // the frames handed to the peripheral, counted
     size_t   frameBytes = 0;
+    // The two frames and the flag between them are touched from two contexts:
+    // the encoder (the bus, in the main loop) and the scan (the refill task).
+    // The swap is short, so a spinlock is enough - and it is what keeps the
+    // encoder from being handed the frame the peripheral is reading.
+    portMUX_TYPE frameMux = portMUX_INITIALIZER_UNLOCKED;
     // ATOMIC: the ISR callbacks read this to decide whether to touch `frame`, and teardown clears it from a task. A plain bool orders nothing between the two, so a callback could pass the check and then read a freed frame.
     std::atomic<bool> running{false};
     // Scans counted by the completion callback, so refresh is measured rather than calculated; atomic, as it crosses from the interrupt to the status tick.
@@ -142,7 +159,25 @@ constexpr size_t kLcdQueueDepth = 1;
 void hub75RefillTask(void* arg) {
     auto* st = static_cast<PanelState*>(arg);
     while (st->running.load(std::memory_order_acquire)) {
-        if (esp_lcd_panel_io_tx_color(st->io, -1, st->frame, st->frameBytes) != ESP_OK) break;
+        // The frame to scan: the one the encoder has finished, if there is one,
+        // else the one that is already being scanned.  The swap happens here,
+        // at the frame boundary, so the panel never scans a frame that is
+        // being written - and the encoder never writes the frame being
+        // scanned.  Without the two frames the panel shows a mixture of two
+        // pictures: the encoder writes a frame in a few milliseconds and the
+        // panel scans it in one, so the scan laps the write.
+        uint8_t* scan = st->frame;
+        portENTER_CRITICAL(&st->frameMux);
+        if (st->frameReady) {
+            uint8_t* old = st->frame;
+            st->frame = st->frameBack;
+            st->frameBack = old;
+            st->frameReady = false;
+            scan = st->frame;
+            st->swaps.fetch_add(1, std::memory_order_relaxed);
+        }
+        portEXIT_CRITICAL(&st->frameMux);
+        if (esp_lcd_panel_io_tx_color(st->io, -1, scan, st->frameBytes) != ESP_OK) break;
     }
     st->refillParked.store(true, std::memory_order_release);
     vTaskSuspend(nullptr);
@@ -186,6 +221,7 @@ void destroyState(PanelState* st) {
     }
 #endif
     if (st->frame) free(st->frame);
+    if (st->frameBack) free(st->frameBack);
     delete st;
 }
 
@@ -393,18 +429,43 @@ bool init(Hub75Handle& handle, Backend backend, const Pins& pins, const Hub75Geo
 #endif
     }
 
-    // Internal transfer-capable memory and only that: @xref{the-frame-must-be-internal-memory|why external fails at this clock}. A single panel at this depth is a few tens of kilobytes and four are a few times that, both internal-sized.
-    // MALLOC_CAP_DMA alone would let the allocator put the frame in PSRAM on a
-    // chip that has it, and a frame that crosses the PSRAM bus at this clock
-    // starves the peripheral's FIFO: the bus carries whatever the FIFO held
-    // when it ran dry, and the panel shows that as bright lines.
-    st->frame = static_cast<uint8_t*>(heap_caps_calloc(frameBytesPre, 1, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
+    // Two frames, so the encoder never writes the one the peripheral is
+    // scanning: @xref{the-frames-are-pixel-data-so-they-live-in-external-memory|why
+    // the frame is where it is}, and @xref{one-frame-or-two|why there are two
+    // of them}.
+    //
+    // The frames are pixel data, so they belong in PSRAM: on the chips with a
+    // PPA (the P4, the P4 rev 3, the S31) the PSRAM is the 16-pin, DMA-capable
+    // one, and internal RAM is far too small for what a display carries.
+    // MALLOC_CAP_DMA alone would leave the choice to the allocator, so the
+    // external region is asked for first and the internal one is the fallback.
+    st->frame = static_cast<uint8_t*>(heap_caps_calloc(frameBytesPre, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA));
+    if (!st->frame) {
+        st->frame = static_cast<uint8_t*>(heap_caps_calloc(frameBytesPre, 1, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
+    }
     if (!st->frame) {
         g_lastError = "the panel frame does not fit in memory: lower the bit depth";
         destroyState(st);
         return false;
     }
+    st->frameBack = nullptr;
+    // The second frame is for the backend that can swap: the LCD_CAM's refill
+    // task picks the finished frame up at its next frame boundary.  The PARLIO
+    // loops one payload and cannot swap, so it keeps the one frame - and with
+    // it the mixture it cannot avoid.
+    if (backend == Backend::LcdCam) {
+        st->frameBack = static_cast<uint8_t*>(heap_caps_calloc(frameBytesPre, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA));
+        if (!st->frameBack) {
+            st->frameBack = static_cast<uint8_t*>(heap_caps_calloc(frameBytesPre, 1, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
+        }
+        if (!st->frameBack) {
+            g_lastError = "the panel frame does not fit in memory: lower the bit depth";
+            destroyState(st);
+            return false;
+        }
+    }
     st->frameBytes = frameBytesPre;
+    st->geo = geo;
     st->windowStartUs = static_cast<uint32_t>(esp_timer_get_time());
 
     handle.impl = st;
@@ -412,16 +473,75 @@ bool init(Hub75Handle& handle, Backend backend, const Pins& pins, const Hub75Geo
 }
 
 uint8_t* buffer(Hub75Handle& handle) {
-    return handle.impl ? static_cast<PanelState*>(handle.impl)->frame : nullptr;
+    auto* st = handle.impl ? static_cast<PanelState*>(handle.impl) : nullptr;
+    if (!st) return nullptr;
+    // The frame the encoder writes: the one the peripheral is not scanning.
+    // A backend that loops one payload (the PARLIO) has no second frame, so
+    // it hands out the frame it scans - and keeps the tear it cannot avoid.
+    portENTER_CRITICAL(&st->frameMux);
+    uint8_t* p = st->frameBack ? st->frameBack : st->frame;
+    portEXIT_CRITICAL(&st->frameMux);
+    return p;
+}
+
+bool decodeFrame(Hub75Handle& handle, uint8_t* rgb, uint16_t w, uint16_t h) {
+    auto* st = handle.impl ? static_cast<PanelState*>(handle.impl) : nullptr;
+    if (!st || !st->frame || !rgb) return false;
+    const Hub75Geometry& geo = st->geo;
+    const Hub75Layout lay{};            // the layout the encoder writes, inverts
+    if (!geo.valid() || w < geo.width || h < geo.height) return false;
+
+    // The frame, read back as the panel's pixels: the inverse of the encoder.
+    // This is what the panel is showing, not what the picture said - so the
+    // two can be compared and the difference located.
+    memset(rgb, 0, (size_t)w * h * 3);
+    const uint8_t* frame = st->frame;
+    const uint16_t pairSpan = geo.height / 2;
+    size_t pos = 0;
+    for (uint16_t r = 0; r < geo.scanRows(); r++) {
+        for (uint8_t plane = 0; plane < geo.bitDepth; plane++) {
+            for (uint16_t x = 0; x < geo.width; x++) {
+                if (pos + 1 >= st->frameBytes) return false;
+                const uint16_t word = (uint16_t)frame[pos] | ((uint16_t)frame[pos + 1] << 8);
+                pos += 2;
+                // The word carries the upper row's colour on the R1, G1 and B1
+                // lines and the lower row's on the R2, G2 and B2 lines.
+                uint8_t* up = &rgb[((size_t)r * w + x) * 3];
+                uint8_t* lo = &rgb[((size_t)(r + pairSpan) * w + x) * 3];
+                const uint8_t bit = (uint8_t)(1u << plane);
+                if (word & (1u << lay.r1)) up[0] |= bit;
+                if (word & (1u << lay.g1)) up[1] |= bit;
+                if (word & (1u << lay.b1)) up[2] |= bit;
+                if (word & (1u << lay.r2)) lo[0] |= bit;
+                if (word & (1u << lay.g2)) lo[1] |= bit;
+                if (word & (1u << lay.b2)) lo[2] |= bit;
+            }
+        }
+    }
+    // The levels are the top bits of the byte, as the encoder had them.
+    const uint8_t shift = (uint8_t)(8 - geo.bitDepth);
+    for (size_t i = 0; i < (size_t)w * h * 3; i++) rgb[i] = (uint8_t)(rgb[i] << shift);
+    return true;
+}
+
+void frameReady(Hub75Handle& handle) {
+    auto* st = handle.impl ? static_cast<PanelState*>(handle.impl) : nullptr;
+    if (!st) return;
+    // The back frame is written: it may be scanned from the next frame on.
+    portENTER_CRITICAL(&st->frameMux);
+    st->frameReady = true;
+    portEXIT_CRITICAL(&st->frameMux);
 }
 
 void syncFrame(Hub75Handle& handle) {
     auto* st = static_cast<PanelState*>(handle.impl);
     if (!st || !st->frame) return;
-    // The frame lives in internal memory, which is cached, and the DMA reads
-    // the memory: what the encoder wrote has to be written back before the
-    // peripheral can see it.
-    esp_cache_msync(st->frame, st->frameBytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+    // The frame is cached and the DMA reads the memory: what the encoder wrote
+    // has to be written back before the peripheral can see it.  It is the frame
+    // the encoder wrote - the back one - and not the one being scanned.
+    uint8_t* written = buffer(handle);
+    if (!written) return;
+    esp_cache_msync(written, st->frameBytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
 }
 
 bool start(Hub75Handle& handle) {
@@ -489,6 +609,11 @@ const char* backendName(const Hub75Handle& handle) {
     return st ? backendLabel(st->backend) : nullptr;
 }
 
+uint32_t frameSwaps(const Hub75Handle& handle) {
+    auto* st = static_cast<PanelState*>(const_cast<void*>(handle.impl));
+    return st ? st->swaps.load(std::memory_order_relaxed) : 0;
+}
+
 void deinit(Hub75Handle& handle) {
     destroyState(static_cast<PanelState*>(handle.impl));
     handle.impl = nullptr;
@@ -511,6 +636,7 @@ bool start(Hub75Handle&) { return false; }
 uint8_t* buffer(Hub75Handle&) { return nullptr; }
 uint16_t refreshHz(const Hub75Handle&) { return 0; }
 const char* backendName(const Hub75Handle&) { return nullptr; }
+uint32_t frameSwaps(const Hub75Handle&) { return 0; }
 void deinit(Hub75Handle&) {}
 
 }  // namespace hub75

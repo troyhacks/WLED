@@ -171,10 +171,28 @@ becomes `mm::platform::`.
 A strand latches a frame and holds it.  A panel lights only while it is
 clocked, so there is no "show" call per frame: the peripheral scans one
 buffer forever, and the bus writes the next frame into it between scans.
-The frame therefore has to live in internal memory (the peripheral keeps
-clocking while the transfer engine lags on an external read), and a frame
-that is being rewritten while it is scanned tears — a fraction of a percent
-of brightness, which is invisible at the refresh rates a panel runs at.
+The frame therefore has to live in memory the peripheral's DMA can read: on
+the chips with a PPA — the P4, the P4 rev 3, the S31 — that is the 16-pin,
+DMA-capable PSRAM, and internal RAM is far too small for a display's pixels.
+(The general notes about Espressif boards do not hold for those chips; the
+rule here follows the chip and the IDF.)
+
+**And there are two frames, not one.**  The encoder writes a frame in a few
+milliseconds and the panel scans one in well under one, so the scan laps the
+write: with a single buffer the panel holds two pictures at once — the rows
+the writer has reached and the rows it has not, the boundary walking up the
+panel as the write goes on.  A picture that changes completely between frames
+then shows most of the frame *before* it, which is what "blown out" and
+"lines" turned out to be.
+
+So the encoder writes the frame the panel is **not** scanning, and the panel
+picks the finished one up at its next frame boundary: the picture on the panel
+is always a whole one, and it lags by the length of one encode.
+
+That swap needs a backend that re-arms per scan.  The LCD_CAM's refill task
+does, and it chooses the finished frame as it re-arms.  The PARLIO loops one
+payload and cannot swap — it keeps the single frame, and the mixture it
+cannot avoid.
 
 ## The WLED side of it
 

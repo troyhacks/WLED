@@ -65,7 +65,23 @@ bool init(Hub75Handle& handle, Backend backend, const Pins& pins, const Hub75Geo
 bool start(Hub75Handle& handle);
 
 /// The frame buffer the encoder writes the next frame into, or null when no panel is open.
+///
+/// It is the frame the peripheral is not scanning, so the encoder never writes
+/// the frame that is being read: @xref{one-frame-or-two|why there are two of them}.
 uint8_t* buffer(Hub75Handle& handle);
+
+/// The frame the encoder has written is ready to be scanned.
+///
+/// The panel picks it up at its next frame boundary, so the picture the panel
+/// shows is always a whole one.
+void frameReady(Hub75Handle& handle);
+
+/// The panel's own output, decoded back into a picture.
+///
+/// This is the frame the peripheral is scanning, read as the panel's pixels -
+/// the inverse of the encoder - so it can be compared with the picture the
+/// renderer drew.  When the two differ, the difference is in the driver.
+bool decodeFrame(Hub75Handle& handle, uint8_t* rgb, uint16_t w, uint16_t h);
 
 /// Write the frame buffer back to memory, so the peripheral's DMA reads what
 /// the encoder wrote.
@@ -80,6 +96,9 @@ void syncFrame(Hub75Handle& handle);
 
 /// The measured refresh rate in Hz, averaged over a second.
 uint16_t refreshHz(const Hub75Handle& handle);
+
+/// How many frames the peripheral has been handed, since it was started.
+uint32_t frameSwaps(const Hub75Handle& handle);
 
 /// The backend the panel runs on, as its label.
 const char* backendName(const Hub75Handle& handle);
