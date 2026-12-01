@@ -902,11 +902,20 @@ uint8_t __attribute__((hot)) realtimeBroadcast(
 
   // FPS limiting
   static unsigned long frame_limiter = 0;
+  // The time the limiter waited, and the time the send took. The send is a
+  // round trip to the network task, so it is on the board's critical path -
+  // the LED rendering cannot finish until it is done.
+  //
+  // MEASURED (2026-12-01): the board's LED rendering took 78 ms while the
+  // sync's own send was under 20 ms, and the strip was at 6 fps. This says
+  // which of the two was the wait.
+  unsigned long waitUs = 0;
   if (fps_limit > 0) {
     long time_to_wait = frame_limiter - micros();
     if (time_to_wait > 0) {
       if (RealtimeSkipFrame) return 0;  // Frame skip for all protocols
 
+      const unsigned long tWait = micros();
       while (time_to_wait > 2000) {
         vTaskDelay(1);
         time_to_wait = frame_limiter - micros();
@@ -914,6 +923,7 @@ uint8_t __attribute__((hot)) realtimeBroadcast(
       while ((long)(frame_limiter - micros()) > 0) {
         // asm volatile("nop");
       }
+      waitUs = micros() - tWait;
     }
   }
 
@@ -1303,6 +1313,26 @@ uint8_t __attribute__((hot)) realtimeBroadcast(
 
   if (fps_limit > 0) {
     frame_limiter = timer + (1000000 / fps_limit);
+  }
+
+  // How long the whole output took, and how much of it was the wait for the
+  // frame rate and how much was the send itself. Said out loud when it is
+  // long: the LED rendering is on the board's critical path, and this is
+  // where a slow frame comes from.
+  //
+  // MEASURED (2026-12-01): the strip was at 6 fps and the rendering took
+  // 78 ms; the sync's own send was not the slow part.
+  {
+    const unsigned long sendUs = micros() - timer;
+    const unsigned long totalUs = waitUs + sendUs;
+    if (totalUs > 20000) {   // 20 ms - an output frame should not take that
+      static uint32_t lastSlowOutput = 0;
+      if (millis() - lastSlowOutput > 30000) {
+        lastSlowOutput = millis();
+        USER_PRINTF("[output] %s took %lu ms (limiter %lu ms, send %lu ms)\n",
+                    protocolName, totalUs / 1000, waitUs / 1000, sendUs / 1000);
+      }
+    }
   }
 
   #ifdef REALTIME_OUTPUT_TIMER
