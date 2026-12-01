@@ -368,6 +368,26 @@ i2c_port_t globalI2cBusPort(i2c_master_bus_handle_t bus);
   #define WLED_VERSION "dev"
 #endif
 
+// The route priorities.
+//
+// The HIGHER number wins. That is ESP-IDF's convention (esp_netif_types.h:
+// "a higher value of route_prio indicates a higher priority"), and it is
+// what esp_netif_update_default_netif does: the previous default keeps the
+// route while its priority is HIGHER than the newcomer's, so the interface
+// with the higher number takes the route.
+//
+// The Ethernet's is 200 while the cable is in, and the Wi-Fi's is 100 (the
+// IDF's own number for the STA), so with both up the board's traffic goes
+// by the ETHERNET - which is what WLED has always wanted, and what the
+// code that picks the primary interface (Network.cpp) and the numbers on
+// the info page both say.
+//
+// And 0 is "no route at all": it is the lowest number there is, so a board
+// whose cable is out gives the route to the Wi-Fi instead of keeping it on
+// an interface that is not there.
+#define WLED_ROUTE_PRIO_ETH   200     // the cable is in
+#define WLED_ROUTE_PRIO_NONE    0     // no route at all: the cable is out
+
 #ifndef WLED_RELEASE_NAME
   #define WLED_RELEASE_NAME mdev_release
 #endif

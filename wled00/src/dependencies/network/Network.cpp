@@ -12,6 +12,14 @@ IPAddress NetworkClass::localIP() {
   esp_netif_t* wifi_netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
   esp_netif_t* eth_netif = esp_netif_get_handle_from_ifkey("ETH_DEF");
 
+  // The route priority: the HIGHER number wins. That is ESP-IDF's
+  // convention (esp_netif_types.h: "a higher value of route_prio
+  // indicates a higher priority"), and it is what
+  // esp_netif_update_default_netif does: the previous default keeps the
+  // route while its priority is higher than the newcomer's.
+  //
+  // The Ethernet's is 200 while the cable is in and the Wi-Fi's is 100
+  // (wled.cpp), so with both up the board's traffic goes by the Ethernet.
   uint32_t wifi_metric = 0, eth_metric = 0;
   if (wifi_netif) wifi_metric = esp_netif_get_route_prio(wifi_netif);
   if (eth_netif) eth_metric = esp_netif_get_route_prio(eth_netif);

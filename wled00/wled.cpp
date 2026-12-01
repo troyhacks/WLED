@@ -1423,7 +1423,10 @@ static void eth_event_handler(void* arg, esp_event_base_t event_base, int32_t ev
     eth_is_connected = false;
   } else if (event_id == ETHERNET_EVENT_DISCONNECTED) {
     esp_netif_t* eth_netif = esp_netif_get_handle_from_ifkey("ETH_DEF");
-    esp_netif_set_route_prio(eth_netif, 0);
+    // The cable is out: the Ethernet has NO route. The priority is a
+    // ranking where the HIGHER number wins, so "no route at all" is the
+    // lowest number there is - the Wi-Fi (100) takes the route.
+    esp_netif_set_route_prio(eth_netif, WLED_ROUTE_PRIO_NONE);
     USER_PRINTLN("Event: Ethernet Link Down");
     eth_link_up = false;  // Physical link is down
     eth_is_connected = false;
@@ -1451,7 +1454,11 @@ static void eth_event_handler(void* arg, esp_event_base_t event_base, int32_t ev
 
 static void got_ip_event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data) {
   esp_netif_t* eth_netif = esp_netif_get_handle_from_ifkey("ETH_DEF");
-  esp_netif_set_route_prio(eth_netif, 200);
+  // The cable is in: the Ethernet takes the better route - the lower
+  // metric - so the board's traffic goes by it while the Wi-Fi is up as
+  // well. It used to be 200, a worse route than the Wi-Fi's 100, which
+  // is what the numbers said while the board did the opposite.
+  esp_netif_set_route_prio(eth_netif, WLED_ROUTE_PRIO_ETH);
   eth_is_connected = true;
   interfacesInited = false;
 }

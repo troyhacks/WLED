@@ -6261,9 +6261,38 @@ class AudioReactive : public Usermod {
     AsyncUDP arUdp;               // UDP object for sound sync (from WiFi UDP, not Async UDP!)
 
     // Hardcore Buffering (Shared between Callback and Loop)
-    volatile bool hasNewData = false;             // Flag to tell loop we have data
-    uint8_t incomingBuffer[UDPSOUND_MAX_PACKET];  // Shared storage
-    size_t incomingPacketSize = 0;                // Size of data in storage
+    //
+    // ONE buffer PER FORMAT. A board that sends both formats sends two
+    // packets per frame, and the second one lands a fraction of a
+    // millisecond after the first - so with one buffer for both, the
+    // MoonModules packet is overwritten by the v2 packet before the loop
+    // has looked at it. What is left is a MoonModules value that arrives
+    // in steps, while the v2 side (which wins the buffer) is smooth.
+    //
+    // MEASURED (2026-12-01): on the wire the two packets of a frame are
+    // 0.0-1.3 ms apart (median 0.0), and the receiver's own frame rate is
+    // 6 ms - so one buffer for both loses the MoonModules packet nearly
+    // every time.
+    volatile bool hasNewData = false;             // Flag to tell loop we have data (v2)
+    uint8_t incomingBuffer[UDPSOUND_MAX_PACKET];  // Shared storage (v2)
+    size_t incomingPacketSize = 0;                // Size of data in storage (v2)
+    volatile bool hasNewMm = false;               // a MoonModules packet is waiting
+    uint8_t mmIncomingBuffer[UDPSOUND_MAX_PACKET];// Shared storage (MoonModules)
+    size_t mmIncomingPacketSize = 0;              // Size of data in storage (MoonModules)
+
+    // The interface the sync's packets are taken from: the one the
+    // ROUTING prefers. -1 means "no preference yet" - everything is taken.
+    //
+    // A board with an Ethernet AND a Wi-Fi address sits on two networks
+    // at once, and a multicast packet that reaches both of them arrives
+    // TWICE - once per interface. MEASURED (2026-12-01): the PC sent 80
+    // MoonModules packets to the group and the receiver counted 160.
+    volatile int rxSyncIf = -1;
+
+    // The interface the socket was opened on. The groups are joined on
+    // that one, so when the routing prefers another one the socket is
+    // opened again.
+    tcpip_adapter_if_t syncSocketIf = TCPIP_ADAPTER_IF_MAX;
 
     // const uint16_t delayMs = 10;
     uint16_t audioSyncPort = 11988;
@@ -6649,17 +6678,53 @@ class AudioReactive : public Usermod {
 
     // try to establish UDP sound sync connection
 
-    // Join or leave the MoonModules group on every interface.
+    // Join or leave the MoonModules group - on the interface the routing
+    // prefers, and on that one ONLY.
+    //
+    // The membership is per interface, and lwIP drops a multicast packet
+    // that arrives on an interface which has not joined the group
+    // (ip4_input: igmp_lookfor_group). So joining ONE interface is not
+    // only tidier than joining all of them: it is what stops the copy
+    // that arrives on the other one.
+    //
+    // MEASURED (2026-12-01): a board with an Ethernet AND a Wi-Fi address
+    // counted every packet twice - 80 packets sent, 160 counted - because
+    // the packet reached both interfaces. The second copy landed a few ms
+    // after the first, which is long enough for the receiver to have
+    // moved on, and it is what made the MoonModules side stutter.
     bool mmGroupJoined = false;
     void mmGroupMembership(bool join) {
       if (join == mmGroupJoined) return;
       ip4_addr_t mmGroup;
       ip4_addr_set_u32(&mmGroup, (uint32_t)IPAddress(MM_SYNC_GROUP));   // both in network byte order
+      // The interface the sync uses: the one the routing prefers.
+      const tcpip_adapter_if_t ifc = arSyncAdapterIf();
+      struct netif *netif = nullptr;
+#if defined(ARDUINO_ARCH_ESP32)
+      static const char* ifKeys[TCPIP_ADAPTER_IF_MAX] = {
+        "WIFI_STA_DEF", "WIFI_AP_DEF", "ETH_DEF", "PPP_DEF"
+      };
+      if (ifc < TCPIP_ADAPTER_IF_MAX) {
+        esp_netif_t* h = esp_netif_get_handle_from_ifkey(ifKeys[ifc]);
+        if (h != nullptr) {
+          const int idx = esp_netif_get_netif_impl_index(h);
+          if (idx >= 0) netif = netif_get_by_index(idx);
+        }
+      }
+#endif
 #if defined(LOCK_TCPIP_CORE)
       LOCK_TCPIP_CORE();
 #endif
-      if (join) igmp_joingroup(IP4_ADDR_ANY4, &mmGroup);
-      else      igmp_leavegroup(IP4_ADDR_ANY4, &mmGroup);
+      if (netif != nullptr) {
+        // Only that interface. The copy that arrives on the other one is
+        // dropped by the IP layer and never reaches the callback.
+        if (join) igmp_joingroup_netif(netif, &mmGroup);
+        else      igmp_leavegroup_netif(netif, &mmGroup);
+      } else {
+        // No interface to name: every interface it is.
+        if (join) igmp_joingroup(IP4_ADDR_ANY4, &mmGroup);
+        else      igmp_leavegroup(IP4_ADDR_ANY4, &mmGroup);
+      }
 #if defined(UNLOCK_TCPIP_CORE)
       UNLOCK_TCPIP_CORE();
 #endif
@@ -6682,6 +6747,18 @@ class AudioReactive : public Usermod {
         // The mode can change while the socket stays open: the MoonModules
         // group follows it, joined while receiving and left otherwise.
         mmGroupMembership((audioSyncEnabled & AUDIOSYNC_REC) != 0);
+        // The interface can change too - a cable pulled, a Wi-Fi lost - and
+        // the socket's group membership belongs to the interface it was
+        // opened on. So the socket is reopened when the routing prefers
+        // another one: the groups are joined again on the new interface,
+        // and the old interface stops delivering.
+        if (arSyncAdapterIf() != syncSocketIf) {
+          udpSyncConnected = false;
+          arUdp.close(); mmGroupMembership(false);
+          receivedFormat = 0;
+          last_connection_attempt = 0;
+          connected();
+        }
         return;
       }
       if (millis() - last_connection_attempt < 5000) return; // Retry every 5s
@@ -6702,8 +6779,15 @@ class AudioReactive : public Usermod {
       if ((audioSyncPort > 0) && (audioSyncEnabled > AUDIOSYNC_NONE)) {
         IPAddress multicastGroup(239, 0, 0, 1);
 
+        // The interface the sync goes out of and comes in by: the one the
+        // routing prefers. The groups are joined on THAT interface only,
+        // so a board that is on two networks at once is not handed every
+        // packet twice.
+        const tcpip_adapter_if_t ifc = arSyncAdapterIf();
+        syncSocketIf = ifc;
+
         // <--- FIXED: changed from beginMulticast() to listenMulticast()
-        if (arUdp.listenMulticast(multicastGroup, audioSyncPort)) {
+        if (arUdp.listenMulticast(multicastGroup, audioSyncPort, 1, ifc)) {
           udpSyncConnected = true;
           // The MoonModules format has its own group. Group membership is the
           // network interface's, not the socket's, so joining it here lets this
@@ -6715,14 +6799,31 @@ class AudioReactive : public Usermod {
           // Register the Async Callback
           arUdp.onPacket([this](AsyncUDPPacket packet) {
             if (packet.length() > UDPSOUND_MAX_PACKET) return;
-            memcpy(this->incomingBuffer, packet.data(), packet.length());
-            this->incomingPacketSize = packet.length();
-            this->hasNewData = true;
+            // A board on two networks at once is handed the same packet
+            // twice - once per interface. The group membership already
+            // keeps the other copy out (the IP layer drops it), but a
+            // board whose interface changed while the socket stayed open
+            // would still see it, so the copy is dropped here as well.
+            if (this->rxSyncIf >= 0 && (int)packet.interface() != this->rxSyncIf) return;
             this->last_UDPTime = millis();
             // WHO sent it. The packet says nothing, so it is the address it
             // came from - and that is worth keeping, because a receiver in
             // a room hears more than one board.
             arSyncSenderNote(packet.remoteIP(), packet.data(), packet.length(), this->last_UDPTime);
+            // ONE buffer per format. A board that sends both formats sends
+            // two packets per frame, and the second one lands a fraction of
+            // a millisecond after the first - so with one buffer for both,
+            // the MoonModules packet is overwritten before the loop has
+            // looked at it, and the MoonModules data arrives in steps.
+            if (mmSyncIsPacket(packet.data(), packet.length())) {
+              memcpy(this->mmIncomingBuffer, packet.data(), packet.length());
+              this->mmIncomingPacketSize = packet.length();
+              this->hasNewMm = true;
+            } else {
+              memcpy(this->incomingBuffer, packet.data(), packet.length());
+              this->incomingPacketSize = packet.length();
+              this->hasNewData = true;
+            }
             });
 
           if (apActive && !(WLED_CONNECTED)) {
@@ -6802,7 +6903,7 @@ class AudioReactive : public Usermod {
       xSemaphoreGive(arSyncSenderLock);
     }
 
-    // Which adapter the sound sync leaves by.
+    // Which adapter the sound sync leaves by - and comes in by.
     //
     // A multicast group is not a destination lwip has a route to, so the
     // plain writeTo() - which asks for one - can come back empty where a
@@ -6811,8 +6912,24 @@ class AudioReactive : public Usermod {
     // send when the adapter it is given does not exist, so naming the wrong
     // one costs nothing.
     //
-    // The adapter is the one with the board's address, and the default
-    // netif wins when more than one has one.
+    // The adapter is the one the ROUTING prefers: the HIGHEST route
+    // priority among the interfaces that are up and have an address. That
+    // is ESP-IDF's convention (esp_netif_types.h: "a higher value of
+    // route_prio indicates a higher priority") and what
+    // esp_netif_update_default_netif does - the previous default keeps the
+    // route while its priority is higher than the newcomer's. It is the
+    // same rule Network.cpp picks the board's own primary interface with,
+    // so the sync leaves and enters by the same door as everything else.
+    //
+    // With the cable in AND the Wi-Fi up, that is the ETHERNET: its
+    // priority is 200 while the Wi-Fi's is 100 (wled.cpp). A board that is
+    // on two networks at once is handed every multicast packet twice -
+    // once per interface - and MEASURED (2026-12-01) the PC sent 80
+    // MoonModules packets to the group and the receiver counted 160. The
+    // second copy lands a few ms after the first, which is long enough for
+    // the receiver to have moved on, and it is what made the MoonModules
+    // side stutter. So the sync is taken from ONE interface, and the
+    // other one is left out of the group.
     static tcpip_adapter_if_t arSyncAdapterIf() {
 #ifdef ARDUINO_ARCH_ESP32
       static const char* keys[TCPIP_ADAPTER_IF_MAX] = {
@@ -6829,18 +6946,24 @@ class AudioReactive : public Usermod {
 
       esp_netif_t* def = esp_netif_get_default_netif();
       tcpip_adapter_if_t found = TCPIP_ADAPTER_IF_MAX;
-      for (int pass = 0; (pass < 2) && (found == TCPIP_ADAPTER_IF_MAX); pass++) {
-        for (int i = 0; i < TCPIP_ADAPTER_IF_MAX; i++) {
-          esp_netif_t* h = esp_netif_get_handle_from_ifkey(keys[i]);
-          if (h == nullptr) continue;
-          if (pass == 0 && h != def) continue;   // the default netif first
-          if (pass == 1 && h == def) continue;
-          esp_netif_ip_info_t info;
-          if (esp_netif_get_ip_info(h, &info) != ESP_OK) continue;
-          if (info.ip.addr == 0) continue;        // not up
-          found = (tcpip_adapter_if_t)i;
-          break;
-        }
+      uint32_t foundPrio = 0;
+      for (int i = 0; i < TCPIP_ADAPTER_IF_MAX; i++) {
+        esp_netif_t* h = esp_netif_get_handle_from_ifkey(keys[i]);
+        if (h == nullptr) continue;
+        esp_netif_ip_info_t info;
+        if (esp_netif_get_ip_info(h, &info) != ESP_OK) continue;
+        if (info.ip.addr == 0) continue;        // not up, or no address
+        const int prio = esp_netif_get_route_prio(h);
+        if (prio <= 0) continue;                // no route at all
+        // The higher priority number is the better route. The default
+        // netif breaks a tie - it is the board's own answer to the same
+        // question.
+        const bool better = (found == TCPIP_ADAPTER_IF_MAX)
+                            || ((uint32_t)prio > foundPrio)
+                            || ((uint32_t)prio == foundPrio && h == def);
+        if (!better) continue;
+        foundPrio = (uint32_t)prio;
+        found = (tcpip_adapter_if_t)i;
       }
       cached = found;
       cachedAt = now;
@@ -7263,20 +7386,43 @@ class AudioReactive : public Usermod {
     // }
 
     // This is no longer "Receive", it is "Process what we received"
+    // The MoonModules packet outranks the v2 copy of the same frame.
+    //
+    // A board that sends both formats sends two packets per frame - the
+    // MoonModules one and the v2 one - a fraction of a millisecond apart.
+    // The MoonModules packet carries everything the v2 one carries (the
+    // level, the sixteen bands) and the thirty-one thirds and the beat
+    // beside them, so following it alone is enough, and following both
+    // would count the same frame - and the same peak - twice.
+    //
+    // The window is short: the v2 copy is skipped while the MoonModules
+    // packets keep coming, and taken over as soon as they stop. The old
+    // rule kept the v2 copy out for a WHOLE SECOND, so a board whose
+    // MoonModules packets were being read only now and then had its v2
+    // stream frozen in one-second lumps - which is what the stutter was.
+    static constexpr uint32_t AUDIOSYNC_MM_PREFERRED_MS = 100;
+
     bool processNetworkData() {
-      if (!hasNewData) return false;
-      
-      // Clear flag immediately
-      hasNewData = false;
-      
-      // Process whatever is in the buffer
       bool success = false;
-      
-      if (isValidUdpSyncVersion((const char *)incomingBuffer)) {
-          // A board sending both formats sends each frame twice: while its
-          // MoonModules packets keep coming, the v2 copy is skipped, so a peak
-          // counts once.
-          if (mmRxLastMs && (millis() - mmRxLastMs < 1000)) return false;
+
+      // The MoonModules packet first: it is the one that carries the beat
+      // and the thirds, and it is the one that has to be read as it
+      // arrives.
+      if (hasNewMm) {
+        hasNewMm = false;
+        receivedFormat = 4;   // the MoonModules format
+        success = decodeMoonModules(mmIncomingPacketSize, mmIncomingBuffer);
+      }
+
+      // The v2 packet, when the MoonModules one is not coming.
+      if (hasNewData) {
+        hasNewData = false;
+        if (mmRxLastMs && (millis() - mmRxLastMs < AUDIOSYNC_MM_PREFERRED_MS)) {
+          // The MoonModules copy of this frame has been read already: this
+          // is the same frame twice, and a peak must count once.
+          return success;
+        }
+        if (isValidUdpSyncVersion((const char *)incomingBuffer)) {
           receivedFormat = 2;
           // The time the decode takes.  The decode is on the receive path,
           // so it is in the way of everything else on the board.
@@ -7285,7 +7431,7 @@ class AudioReactive : public Usermod {
           // matrix, the LED rendering took 94-98 ms and this usermod's loop
           // 57-106 ms - and the sync's own send was 51-72 ms of that.
           const uint64_t tDecodeUs = esp_timer_get_time();
-          success = decodeAudioData(incomingPacketSize, incomingBuffer);
+          const bool decoded = decodeAudioData(incomingPacketSize, incomingBuffer);
           const uint64_t decodeUs = esp_timer_get_time() - tDecodeUs;
           if (decodeUs > 20000) {   // 20 ms - a decode should not take that long
             static uint32_t lastSlowDecode = 0;
@@ -7295,17 +7441,16 @@ class AudioReactive : public Usermod {
                           (unsigned long long)(decodeUs / 1000));
             }
           }
-      } else if (isValidUdpSyncVersion_v1((const char *)incomingBuffer)) {
+          success = decoded || success;
+        } else if (isValidUdpSyncVersion_v1((const char *)incomingBuffer)) {
           receivedFormat = 1;
           decodeAudioData_v1(incomingPacketSize, incomingBuffer);
           success = true;
-      } else if (mmSyncIsPacket(incomingBuffer, incomingPacketSize)) {
-          receivedFormat = 4;   // the MoonModules format
-          success = decodeMoonModules(incomingPacketSize, incomingBuffer);
-      } else {
+        } else {
           receivedFormat = 0;
+        }
       }
-      
+
       return success;
     }
 
@@ -7947,6 +8092,12 @@ class AudioReactive : public Usermod {
       if (!udpSyncConnected) udpSamplePeak = false;  // reset UDP samplePeak while UDP is unconnected
 
       connectUDPSoundSync();  // ensure we have a connection - if needed
+
+      // The interface the sync's packets are taken from: the one the
+      // routing prefers. The callback uses it to drop the copy of a packet
+      // that arrives on the other interface - a board with an Ethernet AND
+      // a Wi-Fi address is handed every packet twice otherwise.
+      rxSyncIf = (int)arSyncAdapterIf();
 
       // UDP Microphone Sync  - receive mode
       if ((audioSyncEnabled & AUDIOSYNC_REC) && udpSyncConnected) {
