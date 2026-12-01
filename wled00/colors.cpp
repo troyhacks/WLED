@@ -384,7 +384,7 @@ static const byte gammaT[256] = {
 static uint8_t gammaTinv[256] = { 0 };
 static void calcInvGammaTable(float gamma)
 {
-  float gammaInv = 1.0f / 2.4f;    // surprise surprise: WLED palettes use a fixed gamma of 2.4 !!!
+  float gammaInv = 1.0f / kPictureGamma;    // surprise surprise: WLED palettes use a fixed gamma of 2.4 !!!
   //float gammaInv = 1.0f / gamma; // if we go by the book, 1.0/gamma will revert gamma corrections
   for (size_t i = 0; i < 256; i++) {
     gammaTinv[i] = (int)(powf((float)i / 255.0f, gammaInv) * 255.0f + 0.5f);

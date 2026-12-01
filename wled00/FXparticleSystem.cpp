@@ -680,6 +680,10 @@ void ParticleSystem2D::render() {
 
   ESP_ERROR_CHECK_WITHOUT_ABORT(ppa_do_scale_rotate_mirror(ppa_srm_handle, &srm_config));
 
+  // No correction here: the particles take their colours from the palette, so
+  // they are already in the picture's scale, and the bus's colour balance is
+  // the only thing missing - which is not worth a pass over the picture for.
+
   #else
   // transfer the framebuffer to the segment
   for (int y = 0; y <= maxYpixel; y++) {

@@ -1949,6 +1949,70 @@ void __attribute__((hot)) BusManager::show() {
   }
 }
 
+// THE CORRECTION TABLE.
+//
+// A pixel drawn through setPixelColor is corrected on the way in: the colour
+// source applies the gamma, and the bus applies the colour balance.  Both are
+// per-channel maps, so they compose into one table per channel, and a whole
+// region of a picture can then be corrected in one pass.
+//
+// Which gamma belongs in the table depends on where the colours came from:
+// the palettes are authored in the picture's own scale (the display's curve),
+// the segment's own colours in the source's, and a picture - a decoded JPEG -
+// in neither.
+//
+// The table is rebuilt when the settings it comes from change: the colour
+// gamma (its value and whether it is on), the colour balance, and which
+// correction is asked for.
+void Bus::buildCorrectionTable(Correction how) {
+  const uint32_t sig = (uint32_t)(gammaCorrectVal * 100.0f)
+                      | ((uint32_t)(gammaCorrectCol ? 1 : 0) << 20)
+                      | ((uint32_t)(uint16_t)_cct << 21)
+                      | ((uint32_t)how << 22);
+  if (sig == _corrSig) return;
+  _corrSig = sig;
+  for (int v = 0; v < 256; v++) {
+    uint32_t c = RGBW32(v, v, v, 0);
+    switch (how) {
+      case CORR_PICTURE:
+        // The picture's own scale: the display's curve, which is the scale the
+        // palettes are authored in - so a picture's colours land beside them.
+        c = RGBW32(gamma8_cal(v, kPictureGamma), gamma8_cal(v, kPictureGamma),
+                   gamma8_cal(v, kPictureGamma), 0);
+        break;
+      case CORR_SOURCE:
+        // The colour source's gamma, as gamma32 applies it.
+        c = gamma32(c);
+        break;
+      default:
+        break;   // the balance alone
+    }
+    // The bus's colour balance, last, as the write path applies it.
+    if (_cct >= 1900) c = colorBalanceFromKelvin(_cct, c);
+    _corrTab[0][v] = R(c);
+    _corrTab[1][v] = G(c);
+    _corrTab[2][v] = B(c);
+  }
+}
+
+// The correction, over a region of the picture, in one pass.
+//
+// The region is in the bus's own picture: the pixel index the bus's write
+// path would have used.  The pixels are corrected where they lie, so the
+// picture the live view shows is the picture the panel shows.
+void Bus::correctPictureRegion(uint32_t startPix, uint32_t len, Correction how) {
+  uint8_t* pic = getPixelData();
+  if (!pic || !len) return;
+  buildCorrectionTable(how);
+  uint8_t* p = pic + (size_t)startPix * 3;
+  for (uint32_t i = 0; i < len; i++) {
+    p[0] = _corrTab[0][p[0]];
+    p[1] = _corrTab[1][p[1]];
+    p[2] = _corrTab[2][p[2]];
+    p += 3;
+  }
+}
+
 void BusManager::setStatusPixel(uint32_t c) {
   for (uint8_t i = 0; i < numBusses; i++) {
     if (busses[i]->isOk() == false) continue;  // WLEDMM ignore invalid (=not ready) busses

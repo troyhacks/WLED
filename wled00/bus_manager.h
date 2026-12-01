@@ -236,9 +236,44 @@ class Bus {
     virtual uint32_t getMaxPixels() const { return MAX_LEDS_PER_BUS; }
     virtual byte* getPixelData() { return nullptr; } // TroyHacks
     virtual uint32_t getPixelDataSize() { return 0; } // TroyHacks
+    // The picture the output driver is given: the bus's picture after the LED
+    // map and the colour order, in the order the driver reads it.  A bus that
+    // hands the driver the picture it holds has none.
+    virtual byte* getPanelPicture() { return nullptr; } // TroyHacks
+    // The panel's own output, decoded back into a picture: what the panel is
+    // showing, not what the picture said.
+    virtual bool decodePanelPicture(uint8_t* rgb, uint16_t w, uint16_t h) { return false; } // TroyHacks
+    // The picture the output driver is given, decoded back into a picture:
+    // what the driver was handed, before it encoded it.
+    virtual bool getPanelPictureRGB(uint8_t* rgb, uint16_t w, uint16_t h) { return false; } // TroyHacks
     // The picture in that buffer changed without going through setPixelColor:
     // a PPA effect draws into it with the accelerator, behind the bus's back.
     virtual void markPixelDataChanged() {} // TroyHacks
+
+    // THE CORRECTION A PIXEL GETS ON ITS WAY OUT.
+    //
+    // A pixel drawn through setPixelColor is corrected on the way in: the
+    // colour source applies the gamma (for a colour that came from the
+    // segment's own colours), and this bus applies the colour balance.  An
+    // accelerated effect writes the bus's picture itself and so misses them -
+    // and its picture is then in a different scale from the pixels beside it.
+    //
+    // The correction is a per-channel map, so it is composed into one table
+    // per channel here, and a whole region of the picture can then be
+    // corrected in one pass: the same correction the write path applies, over
+    // the effect's whole output instead of one pixel at a time.
+    //
+    // Which correction a region needs depends on where its colours came from.
+    enum Correction : uint8_t {
+      CORR_BALANCE = 0,  // the colours are already in the picture's scale (the
+                          // palette's): only the bus's colour balance is missing
+      CORR_PICTURE  = 1,  // the colours came from a picture, in the display's
+                          // scale: the picture's gamma and the balance
+      CORR_SOURCE   = 2   // the colours came from the segment's own colours:
+                          // the source's gamma and the balance
+    };
+    void buildCorrectionTable(Correction how);
+    void correctPictureRegion(uint32_t startPix, uint32_t len, Correction how);
     static constexpr size_t PPA_CACHE_LINE = 64;
     virtual bool hasRGB() const {
       if ((_type >= TYPE_WS2812_1CH && _type <= TYPE_WS2812_WWA) || _type == TYPE_ANALOG_1CH || _type == TYPE_ANALOG_2CH || _type == TYPE_ONOFF) return false;
@@ -304,6 +339,10 @@ class Bus {
     static uint8_t _gAWM;
     static int16_t _cct;
     static uint8_t _cctBlend;
+    // The correction table: one entry per value per channel, and the settings
+    // it was built from, so it is rebuilt when they change.
+    uint8_t  _corrTab[3][256];
+    uint32_t _corrSig = 0xFFFFFFFF;
 
     uint32_t autoWhiteCalc(uint32_t c) const;
 };
@@ -652,6 +691,22 @@ class BusHub75 : public Bus {
     // writes, so an accelerated effect reaches the panel.  The size is padded
     // to the cache line, as the accelerator wants the buffer aligned.
     byte* getPixelData() override { return _rgb; }
+    // The picture the encoder reads: the bus's picture after the LED map and
+    // the colour order, in the encoder's order (the first byte of a pixel is
+    // the one the R1 line takes).
+    byte* getPanelPicture() override { return _remapped; }
+    // The panel's own output, decoded back: what the panel is showing.
+    bool decodePanelPicture(uint8_t* rgb, uint16_t w, uint16_t h) override {
+      return hub75::decodeFrame(_handle, rgb, w, h);
+    }
+    // The picture the driver was handed, before it encoded it.
+    bool getPanelPictureRGB(uint8_t* rgb, uint16_t w, uint16_t h) override {
+      if (!_remapped) return false;
+      const uint32_t need = (uint32_t)w * h * 3;
+      if (need > getPixelDataSize()) return false;
+      memcpy(rgb, _remapped, need);
+      return true;
+    }
     uint32_t getPixelDataSize() override {
       const uint32_t rawSize = _len * 3;
       #if defined(SOC_PPA_SUPPORTED)

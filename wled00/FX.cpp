@@ -11747,6 +11747,24 @@ uint16_t mode_GEQPPA() {
   // Apply all segment transforms and copy to output
   ppaEffectEnd(ctx);
 
+  // --- The correction the pixel path applies on the way to the bus ---
+  //
+  // The colours here are a sweep the effect made up, so they are in the
+  // display's scale, not the picture's.  This path writes the bus's picture
+  // itself, so it misses the correction the write path applies - and the
+  // picture it leaves behind is then in a different scale from the pixels
+  // drawn beside it.
+  //
+  // It goes on last, over everything this effect drew.
+  {
+    Bus* bus = busses.getBus(0);
+    if (!bus || !bus->isOk()) return FRAMETIME;
+    for (uint16_t row = 0; row < ctx.height; row++) {
+      bus->correctPictureRegion((uint32_t)(SEGMENT.startY + row) * Segment::maxWidth + SEGMENT.start,
+                                ctx.width, Bus::CORR_PICTURE);
+    }
+  }
+
   #endif
   return FRAMETIME;
 }
@@ -12526,6 +12544,20 @@ uint16_t mode_PPA_IMAGEPLAYER() {
 
   imagelimiter = timer + (1000000/max(uint8_t(1),SEGMENT.custom1));
   #endif // PPA Required
+
+  // --- The correction the pixel path applies on the way to the bus ---
+  //
+  // The pixel path hands its colours to the bus, and the bus corrects them as
+  // they go in: the colour balance, and the gamma for a colour that came
+  // from a picture rather than from the palette.  This path writes the bus's
+  // picture itself, so it misses both - and a decoded JPEG is in the display's
+  // scale, not the panel's.
+  {
+    for (uint32_t row = 0; row < dstH; row++) {
+      bus->correctPictureRegion(row * pic.w, dstW, Bus::CORR_PICTURE);
+    }
+  }
+
   return FRAMETIME;
 
 } // mode_PPA_IMAGEPLAYER)
@@ -12995,6 +13027,21 @@ uint16_t mode_PRO_LINK() {
     }
   }
 
+  // --- The correction the pixel path applies on the way to the bus ---
+  //
+  // The colours here are built from the deck's waveform and from the beat's
+  // own hue, so they are in the display's scale, not the picture's.  This path
+  // writes the bus's picture itself, so it misses the correction the write
+  // path applies - and the picture it leaves behind is then in a different
+  // scale from the pixels drawn beside it.
+  //
+  // It goes on last, over everything this effect drew.
+  {
+    for (uint32_t row = 0; row < height; row++) {
+      bus->correctPictureRegion(row * width, width, Bus::CORR_PICTURE);
+    }
+  }
+
   #endif // PPA Required
   return FRAMETIME;
 }
@@ -13254,6 +13301,20 @@ uint16_t mode_DJLight_Circles(void) {
     srm_config.mirror_x = false;
     srm_config.mirror_y = true;
     ESP_ERROR_CHECK_WITHOUT_ABORT(ppa_do_scale_rotate_mirror(ppa_srm_handle, &srm_config));
+  }
+
+  // --- The correction the pixel path applies on the way to the bus ---
+  //
+  // The colours here are built from the spectrum, so they are in the display's
+  // scale, not the picture's.  This path writes the bus's picture itself, so it
+  // misses the correction the write path applies - and the picture it leaves
+  // behind is then in a different scale from the pixels drawn beside it.
+  //
+  // It goes on last, over everything this effect drew.
+  {
+    for (uint16_t row = 0; row < rows; row++) {
+      bus->correctPictureRegion(row * busStride, cols, Bus::CORR_PICTURE);
+    }
   }
   #endif
   return FRAMETIME;
@@ -13566,6 +13627,25 @@ uint16_t IRAM_ATTR mode_AkemiPPA() {
     geqSrm.out.block_offset_x = dstW - handWidthScaled;
     geqSrm.mirror_x = true;
     ESP_ERROR_CHECK_WITHOUT_ABORT(ppa_do_scale_rotate_mirror(ppa_srm_handle, &geqSrm));
+  }
+
+  // --- The correction the pixel path applies on the way to the bus ---
+  //
+  // The pixel path hands its colours to the bus, and the bus corrects them as
+  // they go in: the colour balance, and (for a colour that came from the
+  // segment's own colours) the gamma.  This path writes the bus's picture
+  // itself, so it misses that - and the picture it leaves behind is then in a
+  // different scale from the pixels drawn beside it.
+  //
+  // The colours here came from the palette and from the segment's own
+  // colours, so they are already in the picture's scale: what is missing is
+  // the bus's colour balance, and that is what goes on.
+  //
+  // It goes on last, over everything this effect drew - the GEQ overlay
+  // included, which is drawn after the picture itself and would otherwise
+  // keep the colours the correction gives.
+  for (uint32_t row = 0; row < dstH; row++) {
+    bus->correctPictureRegion(row * pic.w, dstW, Bus::CORR_BALANCE);
   }
 
   #endif
@@ -16942,9 +17022,24 @@ static uint16_t mode_RTAMeter(void) {
   }
 
   ppaEffectEnd(ctx);
+
+  // --- The correction the pixel path applies on the way to the bus ---
+  //
+  // The colours here come from the analyser's waveform, so they are in the
+  // display's scale, not the picture's.  This path writes the bus's picture
+  // itself, so it misses the correction the write path applies.
+  //
+  // It goes on last, over everything this effect drew.
+  {
+    Bus* bus = busses.getBus(0);
+    if (!bus || !bus->isOk()) return FRAMETIME;
+    for (uint16_t row = 0; row < ctx.height; row++) {
+      bus->correctPictureRegion((uint32_t)(SEGMENT.startY + row) * Segment::maxWidth + SEGMENT.start,
+                                ctx.width, Bus::CORR_PICTURE);
+    }
+  }
   return FRAMETIME;
 }
-
 // The two sliders are the window's upper and lower range, and the checkbox
 // is the peak hold. The empty names hide the sliders the effect does not
 // use, and the names after the fifth are the checkboxes' names.
