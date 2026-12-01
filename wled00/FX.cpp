@@ -12040,6 +12040,52 @@ float quantize16(float value) {
     return roundf(value * 16.0f) / 16.0f;
 }
 
+// The largest block a frame takes at a scale on the accelerator's sixteenth's
+// grid.  The scale is an integer part and a four bit fraction, and the block
+// that is drawn is what the accelerator's own arithmetic makes of it.
+static inline uint32_t ppaFitSize(uint32_t frame, uint32_t steps) {
+  return (uint32_t)(((uint64_t)(frame + 1) * 16 + steps - 1) / steps) - 1;
+}
+
+// A picture that fills the frame.
+//
+// One scale for both axes, so the picture keeps its shape, and the crop in
+// the frame's shape, so it fills it - the rest of the picture is cropped
+// away.  The zoom is the part of the picture that is shown: one is all of
+// it, half is the middle of it, magnified twice as much.
+//
+// The accelerator's scale is a sixteenth's grid, so the step is the one that
+// fills the frame best - the one that is not too small - and the crop is
+// shrunk to whatever fits that step.
+static void ppaFitPicture(uint32_t srcW, uint32_t srcH, uint32_t frameW, uint32_t frameH, float zoom,
+                          uint32_t &blockW, uint32_t &blockH, uint32_t &offX, uint32_t &offY, float &scale) {
+  // The crop in the frame's shape that the source has to give, at the zoom.
+  uint32_t wide = min(srcW, (uint32_t)((uint64_t)srcH * frameW / frameH));
+  wide = (uint32_t)(wide * zoom);
+  if (!wide) wide = 1;
+
+  // The scale that fills the frame with that crop.
+  float fit = (float)frameW / (float)wide;
+  uint32_t steps = (uint32_t)ceilf(fit * 16.0f);
+  if (steps < 1) steps = 1;
+  if (steps > 4080) steps = 4080;  // the accelerator's scale stops below 256
+
+  // The crop in the frame's shape that fits the frame at that step - the
+  // step may want a smaller crop than the source has to give.
+  uint32_t maxW = min(srcW, ppaFitSize(frameW, steps));
+  uint32_t maxH = min(srcH, ppaFitSize(frameH, steps));
+  uint32_t cropW = min(maxW, (uint32_t)((uint64_t)maxH * frameW / frameH));
+  uint32_t cropH = (uint32_t)((uint64_t)cropW * frameH / frameW);
+  if (!cropW) cropW = 1;
+  if (!cropH) cropH = 1;
+
+  blockW = cropW;
+  blockH = cropH;
+  offX = (srcW - cropW) / 2;
+  offY = (srcH - cropH) / 2;
+  scale = (float)steps / 16.0f;
+}
+
 uint16_t mode_PPA_IMAGEPLAYER() {
   #ifdef SOC_PPA_SUPPORTED // always for PPA effects
 
@@ -12268,65 +12314,58 @@ uint16_t mode_PPA_IMAGEPLAYER() {
   srm_config.in.buffer = rx_bitmap;
   srm_config.in.pic_w = header_info.width;
   srm_config.in.pic_h = header_info.height;
-  srm_config.in.block_w = header_info.width;
-  srm_config.in.block_h = header_info.height;
 
-  srm_config.scale_x = float(float(dstW) / float(header_info.width));
-  srm_config.scale_y = float(float(dstH) / float(header_info.height));
+  // The picture fills the frame and the rest is cropped away.
+  uint32_t srcW = header_info.width;
+  uint32_t srcH = header_info.height;
+
+  ppaFitPicture(srcW, srcH, dstW, dstH, 1.0f,
+                srm_config.in.block_w, srm_config.in.block_h,
+                srm_config.in.block_offset_x, srm_config.in.block_offset_y,
+                srm_config.scale_x);
+  srm_config.scale_y = srm_config.scale_x;
 
   if (SEGMENT.check1) {
 
     // fftResult[0] = beatsin8(10,0,255); // fake music
     float bass_map = mapf(fftResult[0], bass_peak, 0, 0.5f, 1.0f);
 
-    float raw_block_w = srm_config.in.pic_w * bass_map;
-    float raw_block_h = srm_config.in.pic_h * bass_map;
+    // The bass takes a bite out of the picture: the middle of it, less of
+    // it as the bass rises, magnified to fill the frame.  One scale for
+    // both axes, so the picture keeps its shape - it is cropped, never
+    // squashed.
+    ppaFitPicture(srcW, srcH, dstW, dstH, bass_map,
+                  srm_config.in.block_w, srm_config.in.block_h,
+                  srm_config.in.block_offset_x, srm_config.in.block_offset_y,
+                  srm_config.scale_x);
+    srm_config.scale_y = srm_config.scale_x;
 
-    float raw_scale_x = (float)dstW / raw_block_w;
-    float raw_scale_y = (float)dstH / raw_block_h;
+  }
 
-    // Quantize scale factors to match hardware precision
-    float quant_scale_x = quantize16(raw_scale_x);
-    float quant_scale_y = quantize16(raw_scale_y);
+  // Where the picture lands in the frame, and how big it is there.  This is
+  // the accelerator's own arithmetic, so the size worked out here is the
+  // size it draws.
+  uint32_t scaleIntX  = (uint32_t)srm_config.scale_x;
+  uint32_t scaleFracX = ((uint32_t)(srm_config.scale_x * 16.0f)) & 15;
+  uint32_t scaleIntY  = (uint32_t)srm_config.scale_y;
+  uint32_t scaleFracY = ((uint32_t)(srm_config.scale_y * 16.0f)) & 15;
+  uint32_t picW = scaleIntX * srm_config.in.block_w + (scaleFracX * srm_config.in.block_w) / 16;
+  uint32_t picH = scaleIntY * srm_config.in.block_h + (scaleFracY * srm_config.in.block_h) / 16;
+  if (picW > dstW) picW = dstW;
+  if (picH > dstH) picH = dstH;
 
-    // Clamp scale to avoid overscaling
-    quant_scale_x = fminf(quant_scale_x, (float)dstW); // max scale = full input
-    quant_scale_y = fminf(quant_scale_y, (float)dstH);
+  // The picture is centred in the frame, so the bars it leaves are even.
+  const uint32_t picX = (dstW - picW) / 2;
+  const uint32_t picY = (dstH - picH) / 2;
+  srm_config.out.block_offset_x = picX;
+  srm_config.out.block_offset_y = picY;
 
-    // Reverse-calculate block size from quantized scale
-    srm_config.in.block_w = (int)((float)dstW / quant_scale_x + 0.5f);
-    srm_config.in.block_h = (int)((float)dstH / quant_scale_y + 0.5f);
-
-    // Clamp block size to input image dimensions
-    srm_config.in.block_w = min(srm_config.in.block_w, srm_config.in.pic_w);
-    srm_config.in.block_h = min(srm_config.in.block_h, srm_config.in.pic_h);
-
-    // Center the block within the input image
-    srm_config.in.block_offset_x = (srm_config.in.pic_w - srm_config.in.block_w) / 2;
-    srm_config.in.block_offset_y = (srm_config.in.pic_h - srm_config.in.block_h) / 2;
-
-    // Final scale values (already quantized)
-    srm_config.scale_x = quant_scale_x;
-    srm_config.scale_y = quant_scale_y;
-
-    // Final safety fallback if block doesn't fit
-    if (srm_config.in.block_w > srm_config.in.pic_w || srm_config.in.block_h > srm_config.in.pic_h) {
-      srm_config.in.block_w = srm_config.in.pic_w;
-      srm_config.in.block_h = srm_config.in.pic_h;
-      srm_config.in.block_offset_x = 0;
-      srm_config.in.block_offset_y = 0;
-      srm_config.scale_x = 1.0f;
-      srm_config.scale_y = 1.0f;
-    }
-
-    while (srm_config.scale_x * srm_config.in.block_w > srm_config.out.pic_w) {
-      srm_config.in.block_w--; // just in case
-    }
-
-    while (srm_config.scale_y * srm_config.in.block_h > srm_config.out.pic_h) {
-      srm_config.in.block_h--; // just in case
-    }
-
+  // Say what the picture came to, once per size
+  static uint32_t last_pic_w = 0, last_pic_h = 0;
+  if (picW != last_pic_w || picH != last_pic_h) {
+    last_pic_w = picW;
+    last_pic_h = picH;
+    USER_PRINTF("IP Drawn %u x %u at %u,%u (scale %0.4f)\n", picW, picH, picX, picY, srm_config.scale_x);
   }
 
   if (SEGMENT.check2 && fftResult[0] > bass_peak * 0.9) {
@@ -12349,24 +12388,24 @@ uint16_t mode_PPA_IMAGEPLAYER() {
     } else if (transformer < 16) {    // mirror flip on X
       srm_config.scale_x /= 2;
       ESP_ERROR_CHECK_WITHOUT_ABORT(ppa_do_scale_rotate_mirror(ppa_srm_handle, &srm_config));
-      srm_config.out.block_offset_x = (srm_config.out.pic_w / 2);
+      srm_config.out.block_offset_x = picX + picW / 2;
       srm_config.mirror_x = true;
     } else if (transformer < 20) {    // mirror flip on Y
       srm_config.scale_y /= 2;
       ESP_ERROR_CHECK_WITHOUT_ABORT(ppa_do_scale_rotate_mirror(ppa_srm_handle, &srm_config));
-      srm_config.out.block_offset_y = (srm_config.out.pic_h / 2);
+      srm_config.out.block_offset_y = picY + picH / 2;
       srm_config.mirror_y = true;
     } else if (transformer < 24) {    // mirror flip on X and Y
       srm_config.scale_x /= 2;
       srm_config.scale_y /= 2;
       ESP_ERROR_CHECK_WITHOUT_ABORT(ppa_do_scale_rotate_mirror(ppa_srm_handle, &srm_config));
-      srm_config.out.block_offset_y = srm_config.out.pic_h / 2;
+      srm_config.out.block_offset_y = picY + picH / 2;
       srm_config.mirror_y = true;
       ESP_ERROR_CHECK_WITHOUT_ABORT(ppa_do_scale_rotate_mirror(ppa_srm_handle, &srm_config));
       srm_config.mirror_x = true;
-      srm_config.out.block_offset_x = srm_config.out.pic_w / 2;
+      srm_config.out.block_offset_x = picX + picW / 2;
       ESP_ERROR_CHECK_WITHOUT_ABORT(ppa_do_scale_rotate_mirror(ppa_srm_handle, &srm_config));
-      srm_config.out.block_offset_y = 0;
+      srm_config.out.block_offset_y = picY;
       srm_config.mirror_x = true;
       srm_config.mirror_y = false;
     } else if (transformer < 28) {    // 4-up tiling.
@@ -12375,23 +12414,23 @@ uint16_t mode_PPA_IMAGEPLAYER() {
       srm_config.mirror_y = false;
       srm_config.mirror_y = false;
       ESP_ERROR_CHECK_WITHOUT_ABORT(ppa_do_scale_rotate_mirror(ppa_srm_handle, &srm_config));
-      srm_config.out.block_offset_y = srm_config.out.pic_h / 2;
+      srm_config.out.block_offset_y = picY + picH / 2;
       ESP_ERROR_CHECK_WITHOUT_ABORT(ppa_do_scale_rotate_mirror(ppa_srm_handle, &srm_config));
-      srm_config.out.block_offset_x = srm_config.out.pic_w / 2;
+      srm_config.out.block_offset_x = picX + picW / 2;
       ESP_ERROR_CHECK_WITHOUT_ABORT(ppa_do_scale_rotate_mirror(ppa_srm_handle, &srm_config));
-      srm_config.out.block_offset_y = 0;
+      srm_config.out.block_offset_y = picY;
     } else if (transformer <= 32) {    // 4-up tiling with rotations
       srm_config.scale_x /= 2;
       srm_config.scale_y /= 2;
       srm_config.mirror_y = false;
       srm_config.mirror_y = false;
       ESP_ERROR_CHECK_WITHOUT_ABORT(ppa_do_scale_rotate_mirror(ppa_srm_handle, &srm_config));
-      srm_config.out.block_offset_y = srm_config.out.pic_h / 2;
+      srm_config.out.block_offset_y = picY + picH / 2;
       srm_config.rotation_angle = PPA_SRM_ROTATION_ANGLE_180;
       ESP_ERROR_CHECK_WITHOUT_ABORT(ppa_do_scale_rotate_mirror(ppa_srm_handle, &srm_config));
-      srm_config.out.block_offset_x = srm_config.out.pic_w / 2;
+      srm_config.out.block_offset_x = picX + picW / 2;
       ESP_ERROR_CHECK_WITHOUT_ABORT(ppa_do_scale_rotate_mirror(ppa_srm_handle, &srm_config));
-      srm_config.out.block_offset_y = 0;
+      srm_config.out.block_offset_y = picY;
       srm_config.rotation_angle = PPA_SRM_ROTATION_ANGLE_0;
     }
     ESP_ERROR_CHECK_WITHOUT_ABORT(ppa_do_scale_rotate_mirror(ppa_srm_handle, &srm_config));
