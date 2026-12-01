@@ -1797,7 +1797,7 @@ void BusHub75::show() {
     frames = 0;
     const uint32_t enc = micros() - t0;
     const uint16_t hz = hub75::refreshHz(_handle);
-    USER_PRINTF("[BusHub75] encode %u us, scan %u us (%u Hz), %u frames handed over\n", enc, hz ? 1000000U / hz : 0, hz, hub75::frameSwaps(_handle));
+    // USER_PRINTF("[BusHub75] encode %u us, scan %u us (%u Hz), %u frames handed over\n", enc, hz ? 1000000U / hz : 0, hz, hub75::frameSwaps(_handle));
   }
   _dirty = false;
 }

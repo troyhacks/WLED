@@ -12383,7 +12383,7 @@ uint16_t mode_PPA_IMAGEPLAYER() {
   if (picW != last_pic_w || picH != last_pic_h) {
     last_pic_w = picW;
     last_pic_h = picH;
-    USER_PRINTF("IP Drawn %u x %u at %u,%u (scale %0.4f)\n", picW, picH, picX, picY, srm_config.scale_x);
+    // USER_PRINTF("IP Drawn %u x %u at %u,%u (scale %0.4f)\n", picW, picH, picX, picY, srm_config.scale_x);
   }
 
   if (SEGMENT.check2 && fftResult[0] > bass_peak * 0.9) {
