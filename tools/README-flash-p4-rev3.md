@@ -51,7 +51,8 @@ flash_p4_rev3.bat COM14
 ```
 
 (`COM14` is the port the rev 3 board shows in Device Manager.  If you leave
-the port out, the script uses COM14.  **Check the port** - the other board
+the port out, the script finds the board itself, and asks which one to use
+if the machine has more than one.  **Check the port** - the other board
 on the desk is the older "ES pre rev.300" chip, and it wants a different
 image.  The script reads the chip first and refuses to flash the rev 3 image
 onto the older one.)

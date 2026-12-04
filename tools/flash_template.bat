@@ -1,20 +1,28 @@
 @echo off
 setlocal EnableDelayedExpansion
 REM ============================================================================
-REM  flash_p4_rev3.bat - put the WLED-MM-P4 rev 3 firmware on an ESP32-P4
+REM  {{SCRIPT_NAME}} - put the WLED-MM firmware on an {{CHIP_LABEL}}
 REM
-REM  Usage:   flash_p4_rev3.bat [COMx]
+REM  Usage:   {{SCRIPT_NAME}} [COMx]
 REM
 REM  Everything this script needs is in this folder: esptool.exe and the
 REM  firmware images.  There is nothing to install.
 REM
 REM  Before the first run, the board has to be in DOWNLOAD MODE:
 REM     hold BOOT, press RESET, release BOOT
-REM  The board says "WLED-P4v3" on the network once it is up.
 REM
+REM<<REV3>>
 REM  This firmware is for the rev 3 chip ONLY (the chip reports "revision
 REM  v3.2").  It will not run on the older P4, and the older firmware will
-REM  not run on it.
+REM  not run on it.  The script reads the chip revision and stops if the
+REM  board on the port is the other one.
+REM<<END>>
+REM<<OLD_P4>>
+REM  This firmware is for the OLDER P4 chip ("ES pre rev.300") only.  It
+REM  will not run on the rev 3 chip, and the rev 3 firmware will not run on
+REM  it.  The script reads the chip revision and stops if the board on the
+REM  port is the rev 3.
+REM<<END>>
 REM ============================================================================
 
 cd /d "%~dp0"
@@ -55,7 +63,7 @@ if not defined CMD (
 REM ---- which port? ----------------------------------------------------------
 if not "%PORT%"=="" goto haveport
 
-set "PORTFILE=%TEMP%\wled_p4_ports.txt"
+set "PORTFILE=%TEMP%\wled_ports.txt"
 powershell -NoProfile -Command "Get-CimInstance Win32_SerialPort | Where-Object { $_.PNPDeviceID -match 'VID_303A' } | ForEach-Object { $_.DeviceID }" > "%PORTFILE%" 2>nul
 set "N=0"
 set "PORTLIST="
@@ -79,12 +87,12 @@ if !N! == 0 (
 if !N! GTR 1 (
     echo.
     echo There are !N! Espressif boards on this machine.  Run this script again
-    echo with the port of the rev 3 board:
+    echo with the port of the board you mean:
     echo.
-    for %%P in (!PORTLIST!) do echo     flash_p4_rev3.bat %%P
+    for %%P in (!PORTLIST!) do echo     {{SCRIPT_NAME}} %%P
     echo.
     echo Pointing it at the wrong board is safe: the script reads the chip
-    echo revision and stops if it is not a rev 3.
+    echo and stops if it is not the one this firmware is for.
     echo.
     pause
     exit /b 1
@@ -94,11 +102,12 @@ goto haveport
 
 :haveport
 REM ---- what is on that port? -------------------------------------------------
-REM  The rev 3 image does not boot on the older chip, so check first.
-set "IDOUT=%TEMP%\wled_p4_chip.txt"
-%CMD% --chip esp32p4 --port %PORT% chip-id > "%IDOUT%" 2>&1
-if errorlevel 1 %CMD% --chip esp32p4 --port %PORT% chip_id > "%IDOUT%" 2>&1
+set "IDOUT=%TEMP%\wled_chip.txt"
+%CMD% --chip {{CHIP}} --port %PORT% chip-id > "%IDOUT%" 2>&1
+if errorlevel 1 %CMD% --chip {{CHIP}} --port %PORT% chip_id > "%IDOUT%" 2>&1
 
+REM<<REV3>>
+REM  The rev 3 image does not boot on the older chip, so check first.
 findstr /C:"revision v1" /C:"revision v2" "%IDOUT%" >nul
 if not errorlevel 1 (
     echo.
@@ -110,8 +119,23 @@ if not errorlevel 1 (
     pause
     exit /b 1
 )
+REM<<END>>
+REM<<OLD_P4>>
+REM  The older image does not boot on the rev 3 chip, so check first.
+findstr /C:"revision v3" "%IDOUT%" >nul
+if not errorlevel 1 (
+    echo.
+    echo The board on %PORT% is a rev 3 chip:
+    findstr /C:"Chip type" "%IDOUT%"
+    echo.
+    echo This firmware is for the OLDER P4 chip, and it will not boot on the
+    echo rev 3.  Use the rev 3 bundle for that board.
+    pause
+    exit /b 1
+)
+REM<<END>>
 
-findstr /C:"revision" "%IDOUT%" >nul
+findstr /C:"Chip type" "%IDOUT%" >nul
 if errorlevel 1 (
     echo.
     echo The board on %PORT% did not answer.
@@ -130,19 +154,21 @@ findstr /C:"Chip type" "%IDOUT%"
 
 REM ---- the flash ------------------------------------------------------------
 echo.
-echo Flashing the WLED-MM-P4 rev 3 firmware to %PORT% ...
+echo Flashing the WLED-MM firmware to %PORT% ...
 echo.
 
-%CMD% --chip esp32p4 --port %PORT% write-flash 0x0 "%FACTORY%"
+%CMD% {{NO_STUB_FLAG}}--chip {{CHIP}} --port %PORT% write-flash 0x0 "%FACTORY%"
 
+REM<<STUB_RETRY>>
 if errorlevel 1 (
     echo.
     echo The write did not go through.  Trying once more without esptool's
     echo stub flasher - it is slower, but it does not depend on the chip's
     echo RAM map ...
     echo.
-    %CMD% --no-stub --chip esp32p4 --port %PORT% write-flash 0x0 "%FACTORY%"
+    %CMD% --no-stub --chip {{CHIP}} --port %PORT% write-flash 0x0 "%FACTORY%"
 )
+REM<<END>>
 
 if errorlevel 1 (
     echo.

@@ -638,10 +638,40 @@ pio run -e esp32p4_idf_rev3
 python pio-scripts/make_bundle.py esp32p4_idf_rev3
 ```
 
+The script is a `post:` script of the four IDF environments, so the target
+exists and the bundle can be made with the build:
+
+```
+pio run -e esp32p4_idf_rev3 -t make_bundle
+```
+
+It knows the four pure-IDF environments - `esp32p4_idf`, `esp32p4_idf_rev3`,
+`esp32s31_idf` and `esp32s3_idf` - and what differs between them:
+
+| environment | chip | bootloader | what is special |
+| --- | --- | --- | --- |
+| `esp32p4_idf` | ESP32-P4 (the older chip) | 0x2000 | the script refuses the rev 3 board |
+| `esp32p4_idf_rev3` | ESP32-P4 rev 3 | 0x2000 | the script refuses the older board |
+| `esp32s31_idf` | ESP32-S31 | 0x2000 | the script writes with `--no-stub` |
+| `esp32s3_idf` | ESP32-S3 | 0x0 | its ROM looks for the bootloader at 0x0 |
+
+The offsets are not hard-wired: the bootloader comes from the chip's
+`CONFIG_BOOTLOADER_OFFSET_IN_FLASH`, the partition table from the
+environment's `CONFIG_PARTITION_TABLE_OFFSET`, and the application and the OTA
+data from the partition table the environment names.  The S3 is the odd one
+out - its ROM looks for the bootloader at 0x0, not at 0x2000.
+
+The flashing script and the notes are written from one template each -
+`tools/flash_template.bat` and `tools/README-flash-template.txt` - with the
+values of the environment filled in, so there is one text to keep correct and
+not four.  A template can hold a block that only some environments get
+(`<<REV3>> ... <<END>>`), and that is how the rev 3 check and the S31's
+`--no-stub` stay out of the other bundles.
+
 The bundle is self-sufficient on Windows: it carries Espressif's `esptool.exe`
 (the official build for Windows, fetched once into `tools/.cache/`), the notes
 as plain text (`README.txt` - Windows does not know what to do with a `.md`),
-and the script that finds the board, checks that it is a rev 3 chip, and
+and the script that finds the board, checks that it is the right chip, and
 flashes it.  Whoever gets it needs no Python, no installation and no network.
 
 The one command that flashes the whole thing is
@@ -652,6 +682,13 @@ esptool --chip esp32p4 --port COM4 write_flash 0x0 firmware.factory.bin
 
 The P4's ROM looks for its bootloader at **0x2000**, not at 0x0 - so the
 bootloader must not be written at 0x0 when the files are flashed one at a time.
+
+The P4 bundles carry the coprocessor's firmware (`network_adapter*.bin`) as
+well.  It is **not** flashed by the bundle - the flash script writes the P4's
+own image and nothing else - but it travels with it, for the case where the
+coprocessor on the board is older than the firmware that goes with it.  The
+board pushes it to the coprocessor itself, over the hosted link, at the next
+start.
 
 ## Verifying
 
